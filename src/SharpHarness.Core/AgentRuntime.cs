@@ -56,6 +56,8 @@ public sealed class AgentRuntime : IAgentRuntime
             var definition = WireCodec.Snapshot(registration.Tool.Definition);
             if (string.IsNullOrWhiteSpace(definition.ToolId) || string.IsNullOrWhiteSpace(definition.Version)
                 || string.IsNullOrWhiteSpace(definition.Name) || definition.DeclaredCapabilities.IsDefault
+                || definition.DeclaredCapabilities.Any(string.IsNullOrWhiteSpace)
+                || definition.DeclaredCapabilities.Distinct(StringComparer.Ordinal).Count() != definition.DeclaredCapabilities.Length
                 || !identities.Add((definition.ToolId, definition.Version)) || map.ContainsKey(definition.Name))
                 throw new ArgumentException("Invalid or duplicate tool identity.", nameof(tools));
             map.Add(definition.Name, new(registration with
