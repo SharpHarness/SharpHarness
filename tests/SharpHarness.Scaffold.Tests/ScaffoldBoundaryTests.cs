@@ -139,12 +139,16 @@ public sealed class ScaffoldBoundaryTests
 
         AssertNoCycles(graph);
 
-        foreach (var references in graph.Values)
-            Assert.Empty(references);
+        // T002 permits only the actual references needed by the minimal runtime and its tests.
+        Assert.Equal(["SharpHarness.Abstractions"], graph["SharpHarness.Core"]);
+        Assert.Equal(["SharpHarness.Abstractions", "SharpHarness.Core"], graph["SharpHarness.Scaffold.Tests"]);
+        foreach (var (name, references) in graph)
+            if (name is not ("SharpHarness.Core" or "SharpHarness.Scaffold.Tests"))
+                Assert.Empty(references);
     }
 
     [Fact]
-    public void Source_projects_have_no_packages_or_runtime_implementation_files()
+    public void Source_projects_have_no_packages_or_out_of_scope_runtime_files()
     {
         var root = RepositoryLayout.Root();
         var srcRoot = Path.Combine(root, "src");
@@ -154,9 +158,13 @@ public sealed class ScaffoldBoundaryTests
             .OrderBy(path => path, StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(
-            SourceProjects.OrderBy(path => path, StringComparer.Ordinal).ToArray(),
-            sourceFiles);
+        foreach (var project in SourceProjects)
+            Assert.Contains(project, sourceFiles);
+        Assert.All(sourceFiles.Where(path => !SourceProjects.Contains(path)), path =>
+            Assert.True(path.EndsWith(".cs", StringComparison.Ordinal) &&
+                (path.StartsWith("src/SharpHarness.Abstractions/", StringComparison.Ordinal) ||
+                 path.StartsWith("src/SharpHarness.Core/", StringComparison.Ordinal)),
+                $"Out-of-scope source file: {path}"));
 
         foreach (var relative in SourceProjects)
         {
@@ -170,10 +178,7 @@ public sealed class ScaffoldBoundaryTests
 
         var testProject = XDocument.Load(ProjectPath(root, TestProject));
         Assert.Equal(TestPackages, PackageNames(testProject).OrderBy(name => name, StringComparer.Ordinal).ToArray());
-        Assert.Empty(
-            testProject
-                .Descendants("ProjectReference")
-                .Select(element => element.Attribute("Include")?.Value));
+        Assert.Equal(2, testProject.Descendants("ProjectReference").Count());
     }
 
     [Fact]
