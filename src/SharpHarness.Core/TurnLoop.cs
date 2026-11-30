@@ -29,13 +29,13 @@ internal sealed partial class SessionActor
 
     private void Check(Turn turn)
     {
-        if (!ReferenceEquals(_turn, turn) || _closing || turn.Cancelled)
+        if (!ReferenceEquals(_turn, turn) || _closing || turn.Cancelled || turn.TerminalReserved)
             throw new OperationCanceledException(turn.Cancellation.Token);
         if (_fault is not null)
             throw new AgentRuntimeException(_fault);
         if (Remaining(turn) <= TimeSpan.Zero)
         {
-            turn.Stop(CompletionReason.TimeLimit);
+            StopTurn(turn, CompletionReason.TimeLimit, new(ErrorCode.BudgetExceeded, RecoveryGuidance.None));
             throw Budget(CompletionReason.TimeLimit);
         }
     }
@@ -44,7 +44,8 @@ internal sealed partial class SessionActor
     // is not worker completion. Close observes the actual task lifetime.
     private async Task<T> Operation<T>(Turn turn, TimeSpan limit,
         Func<CancellationToken, Task<T>> operation, Action? before = null,
-        ErrorCode timeoutCode = ErrorCode.ModelTimeout)
+        ErrorCode timeoutCode = ErrorCode.ModelTimeout, Action? claimed = null,
+        Action? preClaim = null, Action? claimGuard = null)
     {
         var setup = await Ask(() =>
         {
@@ -54,19 +55,22 @@ internal sealed partial class SessionActor
             var lease = CancellationTokenSource.CreateLinkedTokenSource(turn.Cancellation.Token);
             var task = Task.Run(async () =>
             {
-                if (!turn.Claim())
+                preClaim?.Invoke();
+                if (!turn.Claim(() =>
+                {
+                    if (Remaining(turn) <= TimeSpan.Zero)
+                        throw Budget(CompletionReason.TimeLimit);
+                    claimGuard?.Invoke();
+                    if (claimed is not null)
+                        Post(claimed);
+                }))
                     throw new OperationCanceledException(lease.Token);
                 return await operation(lease.Token).ConfigureAwait(false);
             });
-            _workers.Add(task);
-            _ = task.ContinueWith(completed =>
-            {
-                _ = completed.Exception;
-                lease.Dispose();
-                Post(() => _workers.Remove(completed));
-            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            Track(task);
             return (task, lease, timeout);
         }).ConfigureAwait(false);
+        Task? leaseCancellation = null;
         try
         {
             var value = await setup.task.WaitAsync(setup.timeout, _runtime.Clock, turn.Cancellation.Token).ConfigureAwait(false);
@@ -75,12 +79,34 @@ internal sealed partial class SessionActor
         }
         catch (TimeoutException)
         {
-            try { _ = ObserveCompletion(setup.lease.CancelAsync()); }
-            catch (ObjectDisposedException) { }
-            if (Remaining(turn) <= TimeSpan.Zero)
+            leaseCancellation = setup.lease.CancelAsync();
+            var expired = Remaining(turn) <= TimeSpan.Zero;
+            var failure = new AgentError(expired ? ErrorCode.BudgetExceeded : timeoutCode, RecoveryGuidance.None);
+            await Ask(() =>
+            {
+                Track(leaseCancellation);
+                StopTurn(turn, expired ? CompletionReason.TimeLimit :
+                    timeoutCode == ErrorCode.ModelTimeout ? CompletionReason.ModelError : CompletionReason.RuntimeError, failure);
+                return true;
+            }).ConfigureAwait(false);
+            if (expired)
                 throw Budget(CompletionReason.TimeLimit);
-            throw new AgentRuntimeException(new(timeoutCode, RecoveryGuidance.None));
+            throw new AgentRuntimeException(failure);
         }
+        finally
+        {
+            // Dispose only after the underlying operation and explicit cancellation
+            // callbacks have completed, even if the public wait timed out.
+            _ = DisposeLeaseAsync(setup.task, leaseCancellation, setup.lease);
+        }
+    }
+
+    private static async Task DisposeLeaseAsync(Task worker, Task? cancellation, CancellationTokenSource lease)
+    {
+        await ObserveCompletion(worker).ConfigureAwait(false);
+        if (cancellation is not null)
+            await ObserveCompletion(cancellation).ConfigureAwait(false);
+        lease.Dispose();
     }
 
     private async Task RunTurnAsync(Turn turn)
@@ -89,8 +115,12 @@ internal sealed partial class SessionActor
         CompletionReason reason = CompletionReason.NaturalStop;
         AgentError? error = null;
         using var deadline = _runtime.Clock.CreateTimer(_ =>
-            Post(() => { if (ReferenceEquals(_turn, turn)) turn.Stop(CompletionReason.TimeLimit); }),
-            null, turn.Input.Budget.MaxElapsed, Timeout.InfiniteTimeSpan);
+            Post(() =>
+            {
+                if (ReferenceEquals(_turn, turn) && !turn.TerminalReserved)
+                    StopTurn(turn, CompletionReason.TimeLimit, new(ErrorCode.BudgetExceeded, RecoveryGuidance.None));
+            }),
+            null, Remaining(turn) > TimeSpan.Zero ? Remaining(turn) : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
         try
         {
             while (true)
@@ -102,7 +132,7 @@ internal sealed partial class SessionActor
                 {
                     response = await Operation(turn, _runtime.Options.ModelTimeout,
                         token => ReadResponseAsync(turn, request, token),
-                        () => turn.ModelCalls++).ConfigureAwait(false);
+                        claimed: () => turn.ModelCalls++).ConfigureAwait(false);
                 }
                 catch (AgentRuntimeException ex) { throw new TurnFailure(CompletionReason.ModelError, ex.Error); }
                 await Ask(() =>
@@ -117,10 +147,11 @@ internal sealed partial class SessionActor
                     }
                     if (usage.OutputTokens > request.MaxOutputTokens)
                     {
+                        var priorUsage = turn.TotalTokens;
                         turn.TotalTokens = null;
                         var contextBound = _runtime.Model.Capabilities.MaxContextTokens!.Value - request.InputTokens;
-                        throw Budget(contextBound < turn.Input.Budget.MaxTotalTokens - request.InputTokens
-                            ? CompletionReason.ContextLimit : CompletionReason.TokenLimit);
+                        var remainingTotal = turn.Input.Budget.MaxTotalTokens - (priorUsage ?? 0) - request.InputTokens;
+                        throw Budget(contextBound < remainingTotal ? CompletionReason.ContextLimit : CompletionReason.TokenLimit);
                     }
                     try { turn.TotalTokens = checked(turn.TotalTokens!.Value + usage.InputTokens + usage.OutputTokens); }
                     catch (OverflowException) { turn.TotalTokens = null; throw Budget(CompletionReason.TokenLimit); }
@@ -156,8 +187,9 @@ internal sealed partial class SessionActor
             reason = await Ask(() => turn.StopReason ?? CompletionReason.UserInterrupted).ConfigureAwait(false);
             status = reason is CompletionReason.UserInterrupted or CompletionReason.SessionClosing
                 ? TurnStatus.Interrupted : TurnStatus.Failed;
-            error = new(reason == CompletionReason.TimeLimit ? ErrorCode.BudgetExceeded : ErrorCode.Cancelled,
-                RecoveryGuidance.None);
+            error = await Ask(() => turn.StopError ??
+                new AgentError(reason == CompletionReason.TimeLimit ? ErrorCode.BudgetExceeded : ErrorCode.Cancelled,
+                    RecoveryGuidance.None)).ConfigureAwait(false);
         }
         catch (TurnFailure failure)
         {
@@ -209,7 +241,7 @@ internal sealed partial class SessionActor
                     possible ? SideEffectState.Unknown : SideEffectState.None);
                 await CommitAsync(turn.Id, call.InvocationId, [new ToolCompleted(call.RequestId, outcome)]).ConfigureAwait(false);
             }
-            var final = await Ask(() =>
+            var terminalCommit = await Ask(() =>
             {
                 if (turn.StopReason is CompletionReason.UserInterrupted or CompletionReason.SessionClosing)
                 {
@@ -223,13 +255,21 @@ internal sealed partial class SessionActor
                     reason = CompletionReason.TimeLimit;
                     error = new(ErrorCode.BudgetExceeded, RecoveryGuidance.None);
                 }
-                return new TurnCompleted(turn.Id, status, reason, error, turn.ModelCalls, turn.ToolCalls, turn.TotalTokens);
+                if (_fault is not null)
+                    throw new AgentRuntimeException(_fault);
+                if (!ReferenceEquals(_turn, turn) || turn.TerminalReserved)
+                    throw AgentRuntime.Failure(ErrorCode.InternalFailure);
+                turn.TerminalReserved = true;
+                var final = new TurnCompleted(turn.Id, status, reason, error, turn.ModelCalls, turn.ToolCalls, turn.TotalTokens);
+                return Enqueue(turn.Id, turn.Id, [final], null, () =>
+                {
+                    if (ReferenceEquals(_turn, turn))
+                        _turn = null;
+                    if (_workers.All(t => t.IsCompleted))
+                        turn.Cancellation.Dispose();
+                });
             }).ConfigureAwait(false);
-            await CommitAsync(turn.Id, turn.Id, [final], () =>
-            {
-                if (ReferenceEquals(_turn, turn))
-                    _turn = null;
-            }).ConfigureAwait(false);
+            await terminalCommit.ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -375,8 +415,8 @@ internal sealed partial class SessionActor
                 if (index >= calls.Length)
                     throw ModelError(ErrorCode.ModelProtocol);
                 var call = calls[index];
-                if (part.Id.Length > 0 && part.Id.ToString() != call.ToolCallId ||
-                    part.Name.Length > 0 && part.Name.ToString() != call.ToolName)
+                if (part.Id.Length == 0 || part.Name.Length == 0 || part.Args.Length == 0 ||
+                    part.Id.ToString() != call.ToolCallId || part.Name.ToString() != call.ToolName)
                     throw ModelError(ErrorCode.ModelProtocol);
                 if (part.Args.Length > 0)
                 {
@@ -530,29 +570,34 @@ internal sealed partial class SessionActor
                     .ConfigureAwait(false), () =>
                 {
                     if (registered.Registration.ExecutionClass != ToolExecutionClass.SyntheticOnly ||
-                        WireCodec.Fingerprint(registered.Definition) != WireCodec.Fingerprint(registered.Registration.Tool.Definition))
+                        WireCodec.Hash(invocation.Arguments) != invocation.ArgumentFingerprint ||
+                        !ToolSchema.ValidScope(invocation.Scope) || !ToolSchema.ValidSet(invocation.Capabilities) ||
+                        !invocation.Capabilities.All(c => registered.Registration.TrustedCapabilities.Contains(c, StringComparer.Ordinal)))
                         throw AgentRuntime.Failure(ErrorCode.ExternalExecutionNotSupported);
                     if (approval is not null && Expired(turn, approval))
                         throw AgentRuntime.Failure(ErrorCode.ApprovalExpired);
-                    turn.Dispatched.Add(call.InvocationId);
-                }, ErrorCode.ToolTimeout).ConfigureAwait(false);
+                }, ErrorCode.ToolTimeout,
+                claimed: () => turn.Dispatched.Add(call.InvocationId),
+                preClaim: () =>
+                {
+                    if (WireCodec.Fingerprint(registered.Definition) != WireCodec.Fingerprint(registered.Registration.Tool.Definition))
+                        throw AgentRuntime.Failure(ErrorCode.ExternalExecutionNotSupported);
+                },
+                claimGuard: () =>
+                {
+                    if (approval is not null && Expired(turn, approval))
+                        throw AgentRuntime.Failure(ErrorCode.ApprovalExpired);
+                }).ConfigureAwait(false);
             execution = WireCodec.Snapshot(execution);
             if (execution.Status == ToolStatus.Rejected || !Enum.IsDefined(execution.Status) ||
                 !Enum.IsDefined(execution.SideEffectState) ||
                 (execution.Status == ToolStatus.Unknown) != (execution.SideEffectState == SideEffectState.Unknown) ||
+                (execution.Status == ToolStatus.Succeeded) != (execution.Error is null) ||
                 execution.Content.IsDefault || execution.Content.Any(p => p is not (TextPart or ImagePart)))
                 return Result(call, ToolStatus.Unknown, ErrorCode.InvalidToolResult, SideEffectState.Unknown);
             if (execution.Status == ToolStatus.Unknown)
                 return Result(call, ToolStatus.Unknown, ErrorCode.ToolFailure, SideEffectState.Unknown);
-            var output = execution.Content;
-            var display = execution.DisplayText;
-            var truncated = execution.Truncated;
-            if (WireCodec.Encode(new { Content = output, DisplayText = display }).Length > _runtime.Options.MaxToolOutputBytes)
-            {
-                output = [];
-                display = null;
-                truncated = true;
-            }
+            var (output, display, truncated) = ToolOutputLimiter.Limit(execution, _runtime.Options.MaxToolOutputBytes);
             return new(call.InvocationId, call.Call.ToolCallId, call.Call.CallIndex,
                 execution.Status, output, display, execution.Error is null ? null : execution.Error with { Diagnostic = null },
                 _runtime.Clock.GetElapsedTime(started), truncated, execution.SideEffectState);
