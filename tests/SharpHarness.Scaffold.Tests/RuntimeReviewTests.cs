@@ -200,9 +200,14 @@ public sealed class RuntimeReviewTests
             var retained = await f.Store.ReadAsync(session.SessionId, watchdog.Token);
             Assert.NotNull(retained);
             Assert.DoesNotContain(retained.Journal, e => e.Payload is ToolInvocationPrepared or TurnCompleted);
-            var admission = await Assert.ThrowsAsync<AgentRuntimeException>(() =>
-                session.SubmitAsync(Command(session.SessionId, Start()), watchdog.Token));
-            Assert.Equal(ErrorCode.StorageNotCommitted, admission.Error.Code);
+            var replayFault = await Assert.ThrowsAsync<AgentRuntimeException>(async () =>
+            {
+                await foreach (var _ in session.SubscribeAsync(new(CursorKind.FromBeginning, null, 64), watchdog.Token))
+                {
+                    // Retained acknowledged facts are replayable, followed by the storage error.
+                }
+            });
+            Assert.Equal(ErrorCode.StorageNotCommitted, replayFault.Error.Code);
             Assert.Equal(ShutdownStatus.ShutdownIncomplete, (await session.CloseAsync()).Status);
             await Assert.ThrowsAsync<AgentRuntimeException>(() => runtime.DisposeAsync().AsTask());
         }
