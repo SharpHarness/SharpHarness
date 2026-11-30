@@ -103,10 +103,17 @@ public sealed class CodingTools : IToolRegistry, IToolValidator
                 paths = [_workspace.Resolve(String(args, "path"))];
                 break;
             case CodingToolIds.ListFiles:
-            case CodingToolIds.GitStatus:
                 ValidateKeys(args, ["path"], []);
                 paths = [_workspace.Resolve(String(args, "path", "."))];
                 break;
+            case CodingToolIds.GitStatus:
+            {
+                ValidateKeys(args, ["path"], []);
+                var requested = _workspace.Resolve(String(args, "path", "."));
+                var repository = _workspace.GitRepository(requested);
+                paths = [requested, repository.Root, repository.GitDirectory];
+                break;
+            }
             case CodingToolIds.Search:
                 ValidateKeys(args, ["query", "path"], ["query"]);
                 if (String(args, "query").Length == 0)
@@ -247,10 +254,22 @@ public sealed class CodingTools : IToolRegistry, IToolValidator
                 case CodingToolIds.RunCommand:
                 case CodingToolIds.GitStatus:
                 {
-                    var argv = tool == CodingToolIds.GitStatus
-                        ? new[] { "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=all" }
-                        : Argv(args);
-                    var result = await ControlledProcess.RunAsync(argv, invocation.Scope[0].Resource, limit,
+                    string[] argv;
+                    string cwd;
+                    if (tool == CodingToolIds.GitStatus)
+                    {
+                        var repository = _workspace.GitRepository(_workspace.Resolve(String(args, "path", ".")));
+                        argv = ["git", "--no-optional-locks", "--git-dir=" + repository.GitDirectory,
+                            "--work-tree=" + repository.Root, "-c", "core.fsmonitor=false",
+                            "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=all"];
+                        cwd = repository.Root;
+                    }
+                    else
+                    {
+                        argv = Argv(args);
+                        cwd = invocation.Scope[0].Resource;
+                    }
+                    var result = await ControlledProcess.RunAsync(argv, cwd, limit,
                         request.Timeout, _termination, token, Started).ConfigureAwait(false);
                     if (result.ExitCode != 0)
                         return Failure(ErrorCode.ToolFailure, possibleEffect && tool == CodingToolIds.RunCommand);

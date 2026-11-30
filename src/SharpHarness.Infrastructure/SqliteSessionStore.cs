@@ -20,6 +20,9 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
     private FileStream? _ownership;
     private SqliteConnection? _connection;
     private bool _disposed;
+    // Authoritative non-commit outcomes are retained while this lease is held;
+    // committed outcomes are retained in the database across process restart.
+    private readonly Dictionary<(Guid Session, Guid Commit), (string Fingerprint, CommitResult Result)> _rejected = [];
 
     public SqliteSessionStore(SqliteSessionStoreOptions options, TimeProvider clock)
     {
@@ -33,12 +36,41 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
             options.DatabasePath.StartsWith(@"\\", StringComparison.Ordinal) ||
             options.DatabasePath == ":memory:")
             throw new ArgumentException("A local database path and positive finite timeout are required.", nameof(options));
-        _path = Path.GetFullPath(options.DatabasePath);
+        _path = CanonicalDatabasePath(Path.GetFullPath(options.DatabasePath), 0);
         if (OperatingSystem.IsWindows() && new DriveInfo(Path.GetPathRoot(_path)!).DriveType == DriveType.Network)
             throw new ArgumentException("Network drives are not supported.", nameof(options));
         _options = options;
         _clock = clock;
         _timeout = Math.Max(1, (int)Math.Ceiling(options.BusyTimeout.TotalSeconds));
+    }
+
+    private static string CanonicalDatabasePath(string path, int depth)
+    {
+        if (depth > 40)
+            throw new ArgumentException("Unresolvable database path.");
+        var root = Path.GetPathRoot(path) ?? throw new ArgumentException("Database root is required.");
+        var current = root;
+        foreach (var part in path[root.Length..].Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
+            StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+            string? link;
+            try { link = info.LinkTarget; }
+            catch (FileNotFoundException) { link = null; }
+            catch (DirectoryNotFoundException) { link = null; }
+            if (link is not null)
+                current = CanonicalDatabasePath(Path.GetFullPath(link, Path.GetDirectoryName(current)!), depth + 1);
+            else
+                try
+                {
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                        throw new ArgumentException("Unresolved database reparse point.");
+                }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+        }
+        return Path.TrimEndingDirectorySeparator(current);
     }
 
     public SqliteStoreSchemaVersion StoreSchemaVersion => new(1);
@@ -68,6 +100,7 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
         }
         catch (AgentRuntimeException) { throw; }
         catch (JsonException) { throw Incompatible(); }
+        catch (FormatException) { throw Incompatible(); }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or
             DllNotFoundException or TypeInitializationException)
         {
@@ -100,6 +133,9 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
                 DefaultTimeout = _timeout
             }.ToString());
             connection.Open();
+            if (!string.Equals(Scalar(connection, null, "PRAGMA locking_mode=EXCLUSIVE;") as string,
+                "exclusive", StringComparison.OrdinalIgnoreCase))
+                throw Unavailable();
             Execute(connection, null, "PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;");
             Verify(connection);
             Initialize(connection);
@@ -134,6 +170,12 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
         if (count != 0)
         {
             CheckSchema(connection);
+            // Take the SQLite writer lock on this long-lived exclusive WAL
+            // connection, in addition to the local cooperative lease file.
+            using var leaseTransaction = connection.BeginTransaction();
+            Execute(connection, leaseTransaction,
+                "UPDATE store_meta SET value=value WHERE key='store_schema_version';");
+            leaseTransaction.Commit();
             return;
         }
         if (!_options.CreateIfMissing)
@@ -236,7 +278,15 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
     private CommitResult Commit(SqliteConnection connection, SessionCommit commit)
     {
         var fingerprint = WireCodec.Fingerprint(commit);
+        var key = (commit.SessionId, commit.CommitId);
+        if (_rejected.TryGetValue(key, out var rejected))
+            return rejected.Fingerprint == fingerprint ? rejected.Result :
+                Failure(commit.SessionId, commit.CommitId, CommitStatus.Conflict, ErrorCode.StorageConflict);
+
         using var tx = connection.BeginTransaction();
+        var committing = false;
+        try
+        {
         var prior = Prior(connection, tx, commit.SessionId, commit.CommitId);
         if (prior is { } previous)
             return previous.Fingerprint == fingerprint ? previous.Result :
@@ -277,13 +327,27 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
         Execute(connection, tx, "INSERT INTO commits VALUES($s,$c,$st,$v,$q,$f,$r);",
             ("$s", session), ("$c", Id(commit.CommitId)), ("$st", result.Status.ToString()),
             ("$v", nextVersion), ("$q", nextSequence), ("$f", fingerprint), ("$r", Json(result)));
-        tx.Commit();
-        return result;
+            committing = true;
+            tx.Commit();
+            return result;
+        }
+        catch (SqliteException) when (!committing)
+        {
+            // A failed statement before COMMIT is definitely NotCommitted
+            // only if rollback itself succeeds. Otherwise the outer layer
+            // returns Unknown and dependent dispatch remains prohibited.
+            tx.Rollback();
+            var failed = Failure(commit.SessionId, commit.CommitId, CommitStatus.NotCommitted, ErrorCode.StorageNotCommitted);
+            _rejected[key] = (fingerprint, failed);
+            return failed;
+        }
     }
 
     public ValueTask<CommitResult> ResolveCommitAsync(Guid sessionId, Guid commitId, CancellationToken cancellationToken) =>
         ExecuteAsync(connection =>
         {
+            if (_rejected.TryGetValue((sessionId, commitId), out var rejected))
+                return rejected.Result;
             using var tx = connection.BeginTransaction();
             // Serialized through the same lease as Commit: an earlier operation
             // has returned before this observation. Absent evidence is conservative.
@@ -414,7 +478,7 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
     public async ValueTask BackupAsync(string destinationDatabasePath, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDatabasePath);
-        var destination = Path.GetFullPath(destinationDatabasePath);
+        var destination = CanonicalDatabasePath(Path.GetFullPath(destinationDatabasePath), 0);
         if (File.Exists(destination) || destinationDatabasePath.Contains("://", StringComparison.Ordinal) ||
             destination.StartsWith(@"\\", StringComparison.Ordinal))
             throw new ArgumentException("Backup requires a new local destination.", nameof(destinationDatabasePath));

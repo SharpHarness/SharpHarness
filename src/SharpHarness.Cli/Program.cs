@@ -196,11 +196,13 @@ internal static class Program
                 }
                 var before = await store.ReadAsync(session.SessionId, token).ConfigureAwait(false);
                 model.Set(call);
-                var receipt = await session.SubmitAsync(new(new(1, 0), session.SessionId, Guid.NewGuid(),
+                var elapsed = TimeSpan.FromMilliseconds(Math.Min(uint.MaxValue - 1d,
+                    settings.Runtime.ApprovalTimeout.TotalMilliseconds + settings.Runtime.ToolTimeout.TotalMilliseconds +
+                    settings.Runtime.ModelTimeout.TotalMilliseconds * 2 + settings.Runtime.CleanupGracePeriod.TotalMilliseconds));
+                var command = new AgentCommand(new(1, 0), session.SessionId, Guid.NewGuid(),
                     new StartTurn([new TextPart("Run the explicitly selected local scripted tool.")],
-                        new TurnBudget(4, 1, 1000000, TimeSpan.FromMilliseconds(Math.Min(uint.MaxValue - 1d,
-                            settings.Runtime.ApprovalTimeout.TotalMilliseconds + settings.Runtime.ToolTimeout.TotalMilliseconds +
-                            settings.Runtime.ModelTimeout.TotalMilliseconds * 2 + settings.Runtime.CleanupGracePeriod.TotalMilliseconds))))), token).ConfigureAwait(false);
+                        new TurnBudget(4, 1, 1000000, elapsed)));
+                var receipt = await session.SubmitAsync(command, token).ConfigureAwait(false);
                 if (receipt.Status != ReceiptStatus.Accepted || receipt.TurnId is null)
                 {
                     await output.WriteLineAsync("Command rejected: " + receipt.Error?.Code).ConfigureAwait(false);

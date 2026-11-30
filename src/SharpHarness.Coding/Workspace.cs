@@ -138,6 +138,23 @@ internal sealed class Workspace
             .Any(p => string.Equals(path, p, StringComparison.OrdinalIgnoreCase));
     }
 
+    internal (string Root, string GitDirectory) GitRepository(string path)
+    {
+        var directory = Directory.Exists(path) ? path : Path.GetDirectoryName(path) ?? throw Unresolved();
+        while (Inside(directory, Root))
+        {
+            var git = Path.Combine(directory, ".git");
+            if (File.Exists(git))
+                throw Unresolved(); // worktree/submodule metadata may point outside the workspace
+            if (Directory.Exists(git))
+                return (Resolve(directory), Resolve(git));
+            if (directory == Root)
+                break;
+            directory = Path.GetDirectoryName(directory) ?? throw Unresolved();
+        }
+        throw Unresolved(); // no upward discovery outside the bound workspace
+    }
+
     internal IEnumerable<string> Files(string path, CancellationToken token)
     {
         if (File.Exists(path))
