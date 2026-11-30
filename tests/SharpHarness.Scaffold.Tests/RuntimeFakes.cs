@@ -158,7 +158,12 @@ internal sealed class FakeTool : IAgentTool
 {
     private static readonly JsonElement Schema = JsonSerializer.Deserialize<JsonElement>(
         """{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}""");
-    public ToolDefinition Definition { get; } = new("test.echo", "1", "echo", "Synthetic echo", Schema, ["synthetic"]);
+    private ToolDefinition _definition = new("test.echo", "1", "echo", "Synthetic echo", Schema, ["synthetic"]);
+    public ToolDefinition Definition
+    {
+        get => Volatile.Read(ref _definition);
+        set => Volatile.Write(ref _definition, value);
+    }
     internal ConcurrentQueue<ToolExecutionRequest> Executions { get; } = new();
     internal Func<ToolExecutionRequest, CancellationToken, ValueTask<ToolExecutionResult>>? Execute { get; set; }
     public ValueTask<ToolExecutionResult> ExecuteAsync(ToolExecutionRequest request, CancellationToken cancellationToken)
