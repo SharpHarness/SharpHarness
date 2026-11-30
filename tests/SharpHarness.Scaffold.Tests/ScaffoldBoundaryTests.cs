@@ -139,11 +139,12 @@ public sealed class ScaffoldBoundaryTests
 
         AssertNoCycles(graph);
 
-        // T002 permits only the actual references needed by the minimal runtime and its tests.
+        // T003 adds the concrete SQLite store without introducing a Core dependency.
         Assert.Equal(["SharpHarness.Abstractions"], graph["SharpHarness.Core"]);
-        Assert.Equal(["SharpHarness.Abstractions", "SharpHarness.Core"], graph["SharpHarness.Scaffold.Tests"]);
+        Assert.Equal(["SharpHarness.Abstractions", "SharpHarness.Core", "SharpHarness.Infrastructure"], graph["SharpHarness.Scaffold.Tests"]);
+        Assert.Equal(["SharpHarness.Abstractions"], graph["SharpHarness.Infrastructure"]);
         foreach (var (name, references) in graph)
-            if (name is not ("SharpHarness.Core" or "SharpHarness.Scaffold.Tests"))
+            if (name is not ("SharpHarness.Core" or "SharpHarness.Infrastructure" or "SharpHarness.Scaffold.Tests"))
                 Assert.Empty(references);
     }
 
@@ -163,22 +164,26 @@ public sealed class ScaffoldBoundaryTests
         Assert.All(sourceFiles.Where(path => !SourceProjects.Contains(path)), path =>
             Assert.True(path.EndsWith(".cs", StringComparison.Ordinal) &&
                 (path.StartsWith("src/SharpHarness.Abstractions/", StringComparison.Ordinal) ||
-                 path.StartsWith("src/SharpHarness.Core/", StringComparison.Ordinal)),
+                 path.StartsWith("src/SharpHarness.Core/", StringComparison.Ordinal) ||
+                 path.StartsWith("src/SharpHarness.Infrastructure/", StringComparison.Ordinal)),
                 $"Out-of-scope source file: {path}"));
 
         foreach (var relative in SourceProjects)
         {
             var project = XDocument.Load(ProjectPath(root, relative));
-            Assert.Empty(PackageNames(project));
-            Assert.DoesNotContain(
-                "Microsoft.Data.Sqlite",
-                File.ReadAllText(ProjectPath(root, relative)),
-                StringComparison.OrdinalIgnoreCase);
+            if (relative == "src/SharpHarness.Infrastructure/SharpHarness.Infrastructure.csproj")
+                Assert.Equal(["Microsoft.Data.Sqlite"], PackageNames(project));
+            else
+            {
+                Assert.Empty(PackageNames(project));
+                Assert.DoesNotContain("Microsoft.Data.Sqlite", File.ReadAllText(ProjectPath(root, relative)),
+                    StringComparison.OrdinalIgnoreCase);
+            }
         }
 
         var testProject = XDocument.Load(ProjectPath(root, TestProject));
         Assert.Equal(TestPackages, PackageNames(testProject).OrderBy(name => name, StringComparer.Ordinal).ToArray());
-        Assert.Equal(2, testProject.Descendants("ProjectReference").Count());
+        Assert.Equal(3, testProject.Descendants("ProjectReference").Count());
     }
 
     [Fact]
