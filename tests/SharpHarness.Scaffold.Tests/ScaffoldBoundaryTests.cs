@@ -1,3 +1,6 @@
+// Copyright 2026 SharpHarness
+// SPDX-License-Identifier: Apache-2.0
+
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
