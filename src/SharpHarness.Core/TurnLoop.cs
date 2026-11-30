@@ -149,9 +149,8 @@ internal sealed partial class SessionActor
                     {
                         var priorUsage = turn.TotalTokens;
                         turn.TotalTokens = null;
-                        var contextBound = _runtime.Model.Capabilities.MaxContextTokens!.Value - request.InputTokens;
                         var remainingTotal = turn.Input.Budget.MaxTotalTokens - (priorUsage ?? 0) - request.InputTokens;
-                        throw Budget(contextBound < remainingTotal ? CompletionReason.ContextLimit : CompletionReason.TokenLimit);
+                        throw Budget(request.MaxOutputTokens < remainingTotal ? CompletionReason.ContextLimit : CompletionReason.TokenLimit);
                     }
                     try { turn.TotalTokens = checked(turn.TotalTokens!.Value + usage.InputTokens + usage.OutputTokens); }
                     catch (OverflowException) { turn.TotalTokens = null; throw Budget(CompletionReason.TokenLimit); }
@@ -290,18 +289,7 @@ internal sealed partial class SessionActor
             Check(turn);
             if (turn.ModelCalls >= turn.Input.Budget.MaxModelCalls)
                 throw Budget(CompletionReason.ModelCallLimit);
-            var builder = ImmutableArray.CreateBuilder<Message>();
-            foreach (var fact in _image.Journal)
-            {
-                switch (fact.Payload)
-                {
-                    case TurnStarted start: builder.Add(new(MessageRole.User, start.Input.Content)); break;
-                    case TurnSteered steer: builder.Add(new(MessageRole.User, steer.Content)); break;
-                    case ModelResponseRecorded model: builder.Add(model.Response.Message); break;
-                    case ToolCompleted tool: builder.Add(new(MessageRole.Tool, [new ToolResultPart(tool.Result)])); break;
-                }
-            }
-            return builder.ToImmutable();
+            return HistoryAssembly.Build(_image.Journal);
         }).ConfigureAwait(false);
         var caps = _runtime.Model.Capabilities;
         var definitions = _runtime.Tools.Values.Select(t => t.Definition).OrderBy(t => t.Name, StringComparer.Ordinal).ToImmutableArray();
@@ -433,6 +421,7 @@ internal sealed partial class SessionActor
         catch (OperationCanceledException) { throw; }
         catch (TurnFailure) { throw; }
         catch (AgentRuntimeException) { throw; }
+        catch (TimeoutException) { throw ModelError(ErrorCode.ModelTimeout); }
         catch (Exception ex) when (ex is JsonException or OverflowException or ArgumentException)
         {
             throw ModelError(ErrorCode.ModelProtocol);
