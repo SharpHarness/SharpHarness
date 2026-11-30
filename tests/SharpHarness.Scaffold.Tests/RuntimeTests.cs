@@ -20,7 +20,7 @@ public sealed class RuntimeTests
         events.Select(e => e.Payload).OfType<ToolCompleted>().Select(c => c.Result).ToArray();
 
     [Fact]
-    public async Task A01_RT001_Final_turn_commits_one_terminal_and_immutable_history()
+    public async Task Final_turn_commits_one_terminal_and_immutable_history()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -42,7 +42,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public async Task A01_RT002_RT003_Multi_tool_loop_dispatches_serially_in_call_index_order()
+    public async Task Multi_tool_loop_dispatches_serially_in_call_index_order()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -80,7 +80,7 @@ public sealed class RuntimeTests
     [InlineData("external", ErrorCode.ExternalExecutionNotSupported)]
     [InlineData("unknown-class", ErrorCode.ExternalExecutionNotSupported)]
     [InlineData("scope", ErrorCode.ScopeUnresolved)]
-    public async Task A02_RT004_RT005_RT032_CT012_Forbidden_invocations_never_dispatch(string mode, ErrorCode code)
+    public async Task Forbidden_invocations_never_dispatch(string mode, ErrorCode code)
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -109,7 +109,7 @@ public sealed class RuntimeTests
     [Theory]
     [InlineData(ApprovalDecision.Allow, ToolStatus.Succeeded)]
     [InlineData(ApprovalDecision.Deny, ToolStatus.Rejected)]
-    public async Task A02_RT033_CT008_Approval_binds_exact_invocation_and_deduplicates_resolution(
+    public async Task Approval_binds_exact_invocation_and_deduplicates_resolution(
         ApprovalDecision decision, ToolStatus expected)
     {
         using var watchdog = Watchdog();
@@ -141,7 +141,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public async Task A02_RT020_Incomplete_stream_never_dispatches()
+    public async Task Incomplete_stream_never_dispatches()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -157,7 +157,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public async Task A02_RT048_Unknown_effect_ends_turn_without_reexecution()
+    public async Task Unknown_effect_ends_turn_without_reexecution()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -181,7 +181,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public async Task A03_CT001_CT002_CT003_CT013_Busy_receipt_survives_idle_and_reopen()
+    public async Task Busy_receipt_survives_idle_and_reopen()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -213,7 +213,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public async Task A03_CT004_RT022_Cancelled_receipt_wait_does_not_interrupt_accepted_turn()
+    public async Task Cancelled_receipt_wait_does_not_interrupt_accepted_turn()
     {
         using var watchdog = Watchdog();
         using var wait = new CancellationTokenSource();
@@ -245,7 +245,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public async Task A04_CT005_CT006_CT015_CT027_Independent_replay_and_overflow()
+    public async Task Independent_replay_and_overflow()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -276,7 +276,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public async Task A05_CT014_CT018_RT043_Failed_intent_ack_prevents_tool_dispatch()
+    public async Task Failed_intent_ack_prevents_tool_dispatch()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -296,7 +296,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public async Task A05_CT014_Lost_commit_ack_is_reconciled_against_retained_image()
+    public async Task Lost_commit_ack_is_reconciled_against_retained_image()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -318,7 +318,7 @@ public sealed class RuntimeTests
     [InlineData("model", CompletionReason.ModelCallLimit)]
     [InlineData("tool", CompletionReason.ToolCallLimit)]
     [InlineData("token", CompletionReason.TokenLimit)]
-    public async Task A06_RT010_Budget_stops_before_exceeding_dispatch_limit(string mode, CompletionReason reason)
+    public async Task Budget_stops_before_exceeding_dispatch_limit(string mode, CompletionReason reason)
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -340,7 +340,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public async Task A06_RT006_Interrupt_during_approval_wait_never_dispatches()
+    public async Task Interrupt_during_approval_wait_never_dispatches()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -360,7 +360,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public async Task A07_CT025_Hanging_model_quarantines_session_after_bounded_close()
+    public async Task Hanging_model_quarantines_session_after_bounded_close()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -392,7 +392,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public async Task A08_RT054_CT028_Unsupported_protocol_fails_closed()
+    public async Task Unsupported_protocol_fails_closed()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -406,7 +406,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public void A08_CT031_Strict_wire_rejects_unknown_fields_discriminators_and_duplicate_keys()
+    public void Strict_wire_rejects_unknown_fields_discriminators_and_duplicate_keys()
     {
         var command = Command(Guid.NewGuid(), Start());
         var encoded = Encoding.UTF8.GetString(WireCodec.Encode(command));
@@ -422,7 +422,7 @@ public sealed class RuntimeTests
     }
 
     [Fact]
-    public void A08_C02_Fingerprints_preserve_opaque_number_lexemes_and_canonical_object_order()
+    public void Fingerprints_preserve_opaque_number_lexemes_and_canonical_object_order()
     {
         static JsonElement Parse(string text) => JsonSerializer.Deserialize<JsonElement>(text);
         var first = WireCodec.Hash(Parse("""{"b":2,"a":1}"""));
