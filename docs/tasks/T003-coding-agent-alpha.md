@@ -1,6 +1,6 @@
 # T003 v0.1 — M3 Coding Agent Alpha
 
-**Status: Ready for specification review (2026-11-30 America/Los_Angeles).** Not Accepted. This document and the M3 contract section are a specification-review pack only; they are not an implementation authorization, an Accept verdict, or an SDK publication readiness statement.  
+**Status: Accepted for Implementation (2026-11-30 America/Los_Angeles).** See [independent specification review](../review/t003-spec-review.md). This is not an implementation Accept verdict, not Completed, and not an SDK publication readiness statement. Implementation may begin only after this reviewed specification is integrated into `main`, on a separate implementation PR.  
 **Owner authorization:** 2026-11-30 (America/Los_Angeles), M3 only, to be carried through like T002: documentation specification first, independent review, then implementation after specification acceptance and integration into `main`. No repeated owner confirmation is required for decisions within that later accepted scope; changes to accepted M0 invariants, accepted T002/§6 C# declarations, or expansion beyond this milestone remain outside it.  
 **Baseline:** main `34c4828c7eb01ae98c13446d0dfc7c40c5856969`; T001 v0.1 Accepted / Completed; T002 v0.1 Accepted / Completed (PR #11, [implementation acceptance](../review/t002-impl-review.md)).  
 **Design authority:** architecture/review agent prepares and independently accepts the specification and implementation; implementation author self-check is not independent acceptance.

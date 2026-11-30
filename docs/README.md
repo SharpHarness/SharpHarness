@@ -18,7 +18,7 @@
 10. [实施任务 T001](tasks/T001-bootstrap.md)：**Accepted / Completed（2026-11-30，PR #8 已合入 `main`）**，仅 M1 工程骨架；[T001 准备评审](review/t001-readiness-review.md) 的 T001-A01～A08 已独立验收通过，合并后三平台 CI 全绿，Issue #2 已关闭。
 
 11. [实施任务 T002 v0.1](tasks/T002-minimal-agent.md)：**Accepted / Completed（2026-11-30 America/Los_Angeles，PR #11 已合入 `main`）**，仅 M2 Minimal Agent。[规格审阅](review/t002-spec-review.md) T002-S01～S05 全部 Pass，规格 PR #10 已合入；[实施验收记录](review/t002-impl-review.md) 对实施 Head `2c8d932c986061fced83eccc99e0f8a9facb19c2` 独立复审结论 Accept，D01～D04、A01～A09 全部 Pass，.NET SDK 10.0.404 Release 67/67、0 警告 / 0 错误，声明正文与已接受 §6 字节级一致；合并提交 `140896904d9248ad15d28d32cfe6445972137cb0`，PR 与 main 合并后三平台 CI 全绿。非阻塞遗留事项不标记为 Pass；RT-003 仍仅证明串行工具执行及乱序归一化，不代表并行执行已验证。M3 未授权，不代表 SDK 发布就绪。
-12. [实施任务 T003 v0.1](tasks/T003-coding-agent-alpha.md)：**Ready for specification review（2026-11-30 America/Los_Angeles）**，仅 M3 Coding Agent Alpha 文档规格，尚未 Accepted，未授权实施。[M3 精确实施规格草案](specifications/contracts-v0.1.md#m3-implementation-specification-t003-v01) 随本次文档 PR 新增，供独立规格审阅。
+12. [实施任务 T003 v0.1](tasks/T003-coding-agent-alpha.md)：**Accepted for Implementation（2026-11-30 America/Los_Angeles，规格 PR #13，审阅 SHA `741e970b7739972f4ba9560f2d84e0a1b03e90cc`）**，仅 M3 Coding Agent Alpha 文档规格；[规格审阅](review/t003-spec-review.md) T003-S01～S05 全部 Pass，尚未实施。不是 SDK 发布就绪。
 
 ## 架构决策记录
 
@@ -32,7 +32,7 @@
 ## 待产品负责人批准的问题
 
 - **M0 已正式 CLOSED / Accepted（2026-10-21）**：[六项 ADR](adr/0001-thin-kernel.md)、[C01–C07](specifications/m0-contract-decisions-v0.1.md) 和 [M0 Final Review](review/m0-consistency-review.md) 全部签署完成；随后 T001 已单独获准实施，架构 PR #1 亦经另行批准后合并入 `main`。
-- CLI 首版是否默认开启权限审批及本地持久化？建议是。T003 v0.1 提案（待规格验收）：默认开启权限审批与本地 SQLite 持久化；具体覆盖与覆盖限制见该任务书及 §7，验收前不得当作已批准默认值实施。
+- CLI 首版是否默认开启权限审批及本地持久化？建议是。T003 v0.1 规格已验收这些默认值（权限审批开、本地 SQLite 持久化开；覆盖与限制见该任务书及 §7），仍须在独立实施验收后才能视为已交付。
 - T001 已按原授权范围完成独立验收并合入 `main`；[交付与验收记录](tasks/T001-bootstrap.md) 已归档。T002 v0.1 已在 M2 授权范围内独立验收并合入 `main`；[实施验收记录](review/t002-impl-review.md) 已记录，后续实施（含 M3）仍须单独批准。
 - 开源许可证已确定为 Apache License 2.0，并通过 PR #5 合并到 `main`（2026-10-23 前）；后续原创 C# 源码按 `AGENTS.md` 使用 SharpHarness 版权头与 SPDX 声明。
 
