@@ -69,7 +69,7 @@ public sealed class RuntimeTests
             Assert.True(prepared.Sequence < completed.Sequence);
         }
         // Independent normalization fixture: reverse completion order, restore CallIndex order.
-        Assert.Equal(new[] { 0, 1 }, feedback.Reverse().OrderBy(r => r.CallIndex).Select(r => r.CallIndex));
+        Assert.Equal(new[] { 0, 1 }, HistoryAssembly.NormalizeResults(feedback.Reverse()).Select(r => r.CallIndex));
     }
 
     [Theory]
