@@ -45,7 +45,7 @@ internal sealed partial class SessionActor
     private async Task<T> Operation<T>(Turn turn, TimeSpan limit,
         Func<CancellationToken, Task<T>> operation, Action? before = null,
         ErrorCode timeoutCode = ErrorCode.ModelTimeout, Action? claimed = null,
-        Action? preClaim = null, Action? claimGuard = null)
+        Action? preClaim = null, Action? claimGuard = null, Action<Task<T>>? registeredTask = null)
     {
         var setup = await Ask(() =>
         {
@@ -68,6 +68,7 @@ internal sealed partial class SessionActor
                 return await operation(lease.Token).ConfigureAwait(false);
             });
             Track(task);
+            registeredTask?.Invoke(task);
             return (task, lease, timeout);
         }).ConfigureAwait(false);
         Task? leaseCancellation = null;
@@ -234,10 +235,18 @@ internal sealed partial class SessionActor
             {
                 // The intent does not prove execution. Only a recorded Actor dispatch
                 // decision means possible synthetic effect in this live execution.
-                var possible = await Ask(() => turn.Dispatched.Contains(call.InvocationId)).ConfigureAwait(false);
-                var outcome = Result(call, possible ? ToolStatus.Unknown : ToolStatus.Cancelled,
-                    possible ? ErrorCode.ToolFailure : ErrorCode.Cancelled,
-                    possible ? SideEffectState.Unknown : SideEffectState.None);
+                var execution = await Ask(() => (Possible: turn.Dispatched.Contains(call.InvocationId),
+                    Task: turn.ToolTasks.GetValueOrDefault(call.InvocationId))).ConfigureAwait(false);
+                ToolResult outcome;
+                if (execution.Possible && execution.Task is { IsCompletedSuccessfully: true } actual)
+                {
+                    try { outcome = NormalizeToolExecution(call, await actual.ConfigureAwait(false), null); }
+                    catch (Exception) { outcome = Result(call, ToolStatus.Unknown, ErrorCode.InvalidToolResult, SideEffectState.Unknown); }
+                }
+                else
+                    outcome = Result(call, execution.Possible ? ToolStatus.Unknown : ToolStatus.Cancelled,
+                        execution.Possible ? turn.StopError?.Code ?? ErrorCode.ToolFailure : ErrorCode.Cancelled,
+                        execution.Possible ? SideEffectState.Unknown : SideEffectState.None);
                 await CommitAsync(turn.Id, call.InvocationId, [new ToolCompleted(call.RequestId, outcome)]).ConfigureAwait(false);
             }
             var terminalCommit = await Ask(() =>
@@ -577,8 +586,28 @@ internal sealed partial class SessionActor
                 {
                     if (approval is not null && Expired(turn, approval))
                         throw AgentRuntime.Failure(ErrorCode.ApprovalExpired);
-                }).ConfigureAwait(false);
-            execution = WireCodec.Snapshot(execution);
+                }, registeredTask: task => turn.ToolTasks.Add(call.InvocationId, task)).ConfigureAwait(false);
+            return NormalizeToolExecution(call, execution, _runtime.Clock.GetElapsedTime(started));
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (TurnFailure) { throw; }
+        catch (AgentRuntimeException ex) when (ex.Error.Code == ErrorCode.ToolTimeout)
+        {
+            // Cleanup inspects the actual worker task; a timeout of the wait
+            // alone is not terminal evidence about the synthetic effect.
+            throw new TurnFailure(CompletionReason.RuntimeError, ex.Error);
+        }
+        catch (Exception ex)
+        {
+            var dispatched = await Ask(() => turn.Dispatched.Contains(call.InvocationId)).ConfigureAwait(false);
+            var code = ex is AgentRuntimeException runtimeError ? runtimeError.Error.Code : ErrorCode.ToolFailure;
+            return dispatched ? Result(call, ToolStatus.Unknown, code, SideEffectState.Unknown) : Reject(code);
+        }
+    }
+
+    private ToolResult NormalizeToolExecution(ToolCallRegistered call, ToolExecutionResult execution, TimeSpan? duration)
+    {
+        execution = WireCodec.Snapshot(execution);
             if (execution.Status == ToolStatus.Rejected || !Enum.IsDefined(execution.Status) ||
                 !Enum.IsDefined(execution.SideEffectState) ||
                 (execution.Status == ToolStatus.Unknown) != (execution.SideEffectState == SideEffectState.Unknown) ||
@@ -590,15 +619,6 @@ internal sealed partial class SessionActor
             var (output, display, truncated) = ToolOutputLimiter.Limit(execution, _runtime.Options.MaxToolOutputBytes);
             return new(call.InvocationId, call.Call.ToolCallId, call.Call.CallIndex,
                 execution.Status, output, display, execution.Error is null ? null : execution.Error with { Diagnostic = null },
-                _runtime.Clock.GetElapsedTime(started), truncated, execution.SideEffectState);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (TurnFailure) { throw; }
-        catch (Exception ex)
-        {
-            var dispatched = await Ask(() => turn.Dispatched.Contains(call.InvocationId)).ConfigureAwait(false);
-            var code = ex is AgentRuntimeException runtimeError ? runtimeError.Error.Code : ErrorCode.ToolFailure;
-            return dispatched ? Result(call, ToolStatus.Unknown, code, SideEffectState.Unknown) : Reject(code);
-        }
+                duration, truncated, execution.SideEffectState);
     }
 }
