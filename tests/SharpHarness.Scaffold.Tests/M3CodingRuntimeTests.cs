@@ -696,7 +696,9 @@ public sealed class M3CodingRuntimeTests
             var link = Path.Combine(root.FullName, "sample.txt");
             File.WriteAllText(original, "before\n");
             File.WriteAllText(replacement, "before\n");
-            File.CreateSymbolicLink(link, original);
+            // Relative targets stay inside the bound canonical root even on macOS,
+            // where the temporary directory spelling can have a /var alias.
+            File.CreateSymbolicLink(link, Path.GetFileName(original));
             var model = new ScriptedModel();
             model.Calls(Call(0, CodingToolIds.ApplyPatch, JsonSerializer.Serialize(new { patch = Patch })));
             model.Final();
@@ -725,7 +727,7 @@ public sealed class M3CodingRuntimeTests
                 });
                 Assert.Equal(0, counted.Executions);
                 File.Delete(link);
-                File.CreateSymbolicLink(link, replacement);
+                File.CreateSymbolicLink(link, Path.GetFileName(replacement));
                 held.Release.TrySetResult();
                 var facts = await UntilTerminal(session, receipt.TurnId!.Value, token);
                 checks = counted.Validations.ToArray();
