@@ -45,7 +45,8 @@ internal sealed partial class SessionActor
     private async Task<T> Operation<T>(Turn turn, TimeSpan limit,
         Func<CancellationToken, Task<T>> operation, Action? before = null,
         ErrorCode timeoutCode = ErrorCode.ModelTimeout, Action? claimed = null,
-        Action? preClaim = null, Action? claimGuard = null, Action<Task<T>>? registeredTask = null)
+        Action? preClaim = null, Action? claimGuard = null, Action<Task<T>>? registeredTask = null,
+        Func<CancellationToken, Task>? prepareClaim = null)
     {
         var setup = await Ask(() =>
         {
@@ -55,6 +56,8 @@ internal sealed partial class SessionActor
             var lease = CancellationTokenSource.CreateLinkedTokenSource(turn.Cancellation.Token);
             var task = Task.Run(async () =>
             {
+                if (prepareClaim is not null)
+                    await prepareClaim(lease.Token).ConfigureAwait(false);
                 preClaim?.Invoke();
                 if (!turn.Claim(() =>
                 {
@@ -453,8 +456,25 @@ internal sealed partial class SessionActor
         ToolResult Reject(ErrorCode code) => Result(call, ToolStatus.Rejected, code);
         if (!_runtime.Tools.TryGetValue(call.Call.ToolName, out var registered))
             return Reject(ErrorCode.UnknownTool);
-        if (registered.Registration.ExecutionClass != ToolExecutionClass.SyntheticOnly)
+        var external = registered.Registration.ExecutionClass == ToolExecutionClass.External;
+        if (registered.Registration.ExecutionClass != ToolExecutionClass.SyntheticOnly &&
+            (!external || _runtime.Store is not IVerifiedDurableStore))
             return Reject(ErrorCode.ExternalExecutionNotSupported);
+        if (external)
+        {
+            try
+            {
+                var verified = await Operation(turn, Remaining(turn),
+                    async token => await ((IVerifiedDurableStore)_runtime.Store).VerifyDurabilityAsync(token)
+                        .ConfigureAwait(false)).ConfigureAwait(false);
+                if (!verified.WalEnabled || !verified.SynchronousFull || !verified.ForeignKeysOn)
+                    return Reject(ErrorCode.ExternalExecutionNotSupported);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (TurnFailure) { throw; }
+            catch (AgentRuntimeException ex) { return Reject(ex.Error.Code); }
+            catch (Exception) { return Reject(ErrorCode.ExternalExecutionNotSupported); }
+        }
         try
         {
             if (!registered.Schema.Validate(call.Call.Arguments, _runtime.Options.MaxArgumentBytes))
@@ -476,7 +496,8 @@ internal sealed partial class SessionActor
         catch (TurnFailure) { throw; }
         catch (Exception) { return Reject(ErrorCode.InvalidToolArguments); }
         var value = validation.Value!;
-        if (!ToolSchema.ValidScope(value.Scope) || !ToolSchema.ValidSet(value.Capabilities) ||
+        if (!ToolSchema.ValidScope(value.Scope, external) || !ToolSchema.ValidSet(value.Capabilities) ||
+            (external && !value.Capabilities.SequenceEqual(registered.Registration.TrustedCapabilities)) ||
             !value.Capabilities.All(c => registered.Registration.TrustedCapabilities.Contains(c, StringComparer.Ordinal)) ||
             WireCodec.Hash(value.Arguments) != WireCodec.Hash(call.Call.Arguments))
             return Reject(ErrorCode.ScopeUnresolved);
@@ -557,6 +578,43 @@ internal sealed partial class SessionActor
                 }).ConfigureAwait(false);
             }
         }
+        // Re-resolve after accepted approval, then again in the worker immediately
+        // before its revocable dispatch claim. No filesystem I/O runs in the Actor.
+        async Task RevalidateAsync(CancellationToken token)
+        {
+            var again = WireCodec.Snapshot(await _runtime.Validator.ValidateAsync(registered.Registration,
+                call.Call with { Arguments = invocation.Arguments.Clone() }, token).ConfigureAwait(false));
+            if (again.Error is not null || again.Value is not { } resolved)
+                throw AgentRuntime.Failure(ErrorCode.ScopeUnresolved);
+            if (!ToolSchema.ValidScope(resolved.Scope, true) ||
+                !resolved.Scope.SequenceEqual(invocation.Scope) ||
+                !resolved.Capabilities.SequenceEqual(invocation.Capabilities) ||
+                WireCodec.Hash(resolved.Arguments) != invocation.ArgumentFingerprint ||
+                (approval is not null && !resolved.Scope.SequenceEqual(approval.Scope)))
+                throw AgentRuntime.Failure(approval is null ? ErrorCode.ScopeUnresolved : ErrorCode.ApprovalMismatch);
+        }
+
+        if (external && approval is not null)
+        {
+            try
+            {
+                await Operation(turn, Remaining(turn), async token =>
+                {
+                    await RevalidateAsync(token).ConfigureAwait(false);
+                    return true;
+                }).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (TurnFailure) { throw; }
+            catch (Exception ex)
+            {
+                var code = ex is AgentRuntimeException known ? known.Error.Code : ErrorCode.ScopeUnresolved;
+                await CommitAsync(turn.Id, approval.ApprovalId,
+                    [new ApprovalInvalidated(approval.ApprovalId, invocation.InvocationId,
+                        new(code, RecoveryGuidance.None))]).ConfigureAwait(false);
+                return Reject(code);
+            }
+        }
         await Ask(() => { Check(turn); return true; }).ConfigureAwait(false);
         await CommitAsync(turn.Id, call.InvocationId,
             [new ToolInvocationPrepared(invocation, approval?.ApprovalId)]).ConfigureAwait(false);
@@ -568,9 +626,11 @@ internal sealed partial class SessionActor
                     new(invocation, Min(Remaining(turn), _runtime.Options.ToolTimeout), _runtime.Options.MaxToolOutputBytes), token)
                     .ConfigureAwait(false), () =>
                 {
-                    if (registered.Registration.ExecutionClass != ToolExecutionClass.SyntheticOnly ||
+                    if ((external ? _runtime.Store is not IVerifiedDurableStore :
+                            registered.Registration.ExecutionClass != ToolExecutionClass.SyntheticOnly) ||
                         WireCodec.Hash(invocation.Arguments) != invocation.ArgumentFingerprint ||
-                        !ToolSchema.ValidScope(invocation.Scope) || !ToolSchema.ValidSet(invocation.Capabilities) ||
+                        !ToolSchema.ValidScope(invocation.Scope, external) || !ToolSchema.ValidSet(invocation.Capabilities) ||
+                        (external && !invocation.Capabilities.SequenceEqual(registered.Registration.TrustedCapabilities)) ||
                         !invocation.Capabilities.All(c => registered.Registration.TrustedCapabilities.Contains(c, StringComparer.Ordinal)))
                         throw AgentRuntime.Failure(ErrorCode.ExternalExecutionNotSupported);
                     if (approval is not null && Expired(turn, approval))
@@ -586,7 +646,8 @@ internal sealed partial class SessionActor
                 {
                     if (approval is not null && Expired(turn, approval))
                         throw AgentRuntime.Failure(ErrorCode.ApprovalExpired);
-                }, registeredTask: task => turn.ToolTasks.Add(call.InvocationId, task)).ConfigureAwait(false);
+                }, registeredTask: task => turn.ToolTasks.Add(call.InvocationId, task),
+                prepareClaim: external ? RevalidateAsync : null).ConfigureAwait(false);
             return NormalizeToolExecution(call, execution, _runtime.Clock.GetElapsedTime(started));
         }
         catch (OperationCanceledException) { throw; }

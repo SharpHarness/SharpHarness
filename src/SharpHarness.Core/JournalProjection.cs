@@ -103,7 +103,7 @@ internal static class JournalProjection
                         value.CallIndex == call.Call.Call.CallIndex && value.ToolName == call.Call.Call.ToolName &&
                         value.ArgumentFingerprint == WireCodec.Hash(value.Arguments) &&
                         value.ArgumentFingerprint == WireCodec.Hash(call.Call.Call.Arguments) &&
-                        ToolSchema.ValidScope(value.Scope) && ToolSchema.ValidSet(value.Capabilities));
+                        (ToolSchema.ValidScope(value.Scope) || ToolSchema.ValidScope(value.Scope, true)) && ToolSchema.ValidSet(value.Capabilities));
                     call.Validated = value;
                     break;
                 }
