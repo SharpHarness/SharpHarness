@@ -82,4 +82,88 @@ public sealed class SqliteSessionStoreTests
                     Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(body))));
         }
     }
+
+    [Fact]
+    public async Task Second_writer_fails_closed_and_can_reopen_after_owner_releases()
+    {
+        var root = Directory.CreateTempSubdirectory("sharpharness-lock-");
+        try
+        {
+            var options = new SqliteSessionStoreOptions(Path.Combine(root.FullName, "store.sqlite"), TimeSpan.FromSeconds(1), true);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await using var competitor = new SqliteSessionStore(options, TimeProvider.System);
+            await using (var owner = new SqliteSessionStore(options, TimeProvider.System))
+            {
+                await owner.VerifyDurabilityAsync(deadline.Token);
+                var error = await Assert.ThrowsAsync<AgentRuntimeException>(() =>
+                    competitor.VerifyDurabilityAsync(deadline.Token).AsTask());
+                Assert.Equal(ErrorCode.StorageUnavailable, error.Error.Code);
+            }
+            Assert.True((await competitor.VerifyDurabilityAsync(deadline.Token)).WalEnabled);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Invalid_snapshot_digest_or_store_schema_is_not_silently_applied(bool invalidSchema)
+    {
+        var root = Directory.CreateTempSubdirectory("sharpharness-corruption-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "store.sqlite");
+            var options = new SqliteSessionStoreOptions(path, TimeSpan.FromSeconds(5), true);
+            var id = Guid.NewGuid();
+            string digest;
+            string expected;
+            await using (var owner = new SqliteSessionStore(options, TimeProvider.System))
+            {
+                var first = new AgentEventEnvelope(new(1, 0), id, null, 1, Guid.NewGuid(), null,
+                    DateTimeOffset.UtcNow, new SessionCreated());
+                Assert.Equal(CommitStatus.Committed, (await owner.CommitAsync(
+                    new(id, Guid.NewGuid(), null, 0, -1, 0, [first], null), default)).Status);
+                digest = (await owner.WriteSnapshotAsync(id, default)).JournalPrefixDigest;
+                expected = WireCodec.Fingerprint(Assert.IsType<SessionRead>(await owner.ReadAsync(id, default)));
+            }
+            // Offline fault injection against a closed, real SQLite database. Do not copy a live database.
+            var data = File.ReadAllBytes(path);
+            var pattern = System.Text.Encoding.UTF8.GetBytes(invalidSchema ? "store_schema_version1" : digest);
+            var offset = data.AsSpan().IndexOf(pattern);
+            Assert.True(offset >= 0, "Expected persisted SQLite field not found.");
+            if (invalidSchema)
+                data[offset + pattern.Length - 1] = (byte)'9';
+            else
+                data[offset] = (byte)'x';
+            File.WriteAllBytes(path, data);
+            await using var reopened = new SqliteSessionStore(options with { CreateIfMissing = false }, TimeProvider.System);
+            if (invalidSchema)
+            {
+                var error = await Assert.ThrowsAsync<AgentRuntimeException>(() => reopened.ReadAsync(id, default).AsTask());
+                Assert.Equal(ErrorCode.IncompatibleSchema, error.Error.Code);
+                Assert.Equal(RecoveryGuidance.RequiresCompatibleVersion, error.Error.Recovery);
+            }
+            else
+            {
+                Assert.Null(await reopened.ReadLatestCompatibleSnapshotAsync(id, default));
+                Assert.Equal(expected, WireCodec.Fingerprint(Assert.IsType<SessionRead>(await reopened.ReadAsync(id, default))));
+            }
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task Invalid_database_file_is_not_treated_as_missing_session()
+    {
+        var root = Directory.CreateTempSubdirectory("sharpharness-invalid-db-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "store.sqlite");
+            File.WriteAllText(path, "Not a SQLite database.");
+            await using var store = new SqliteSessionStore(new(path, TimeSpan.FromSeconds(1), false), TimeProvider.System);
+            var error = await Assert.ThrowsAsync<AgentRuntimeException>(() => store.ReadAsync(Guid.NewGuid(), default).AsTask());
+            Assert.Contains(error.Error.Code, new[] { ErrorCode.StorageUnavailable, ErrorCode.IncompatibleSchema });
+        }
+        finally { root.Delete(true); }
+    }
 }

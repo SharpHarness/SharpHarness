@@ -449,4 +449,95 @@ public sealed class M3CodingRuntimeTests
             root.Delete(true);
         }
     }
+
+    private sealed class HeldIntentStore(SqliteSessionStore real) : IVerifiedDurableStore
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ValueTask<DurableStoreVerification> VerifyDurabilityAsync(CancellationToken token) =>
+            real.VerifyDurabilityAsync(token);
+        public ValueTask<SessionRead?> ReadAsync(Guid id, CancellationToken token) => real.ReadAsync(id, token);
+        public ValueTask<CommitResult> ResolveCommitAsync(Guid id, Guid commitId, CancellationToken token) =>
+            real.ResolveCommitAsync(id, commitId, token);
+
+        public async ValueTask<CommitResult> CommitAsync(SessionCommit commit, CancellationToken token)
+        {
+            var result = await real.CommitAsync(commit, token);
+            if (commit.Events.Any(e => e.Payload is ToolInvocationPrepared))
+            {
+                Assert.Equal(CommitStatus.Committed, result.Status);
+                Entered.TrySetResult();
+                await Release.Task;
+            }
+            return result;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Late_real_intent_ack_cannot_dispatch_after_interrupt_or_close(bool close)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var token = deadline.Token;
+        var root = Directory.CreateTempSubdirectory("sharpharness-late-");
+        try
+        {
+            var file = Path.Combine(root.FullName, "sample.txt");
+            File.WriteAllText(file, "before\n");
+            var model = new ScriptedModel();
+            model.Calls(Call(0, CodingToolIds.ApplyPatch, JsonSerializer.Serialize(new { patch = Patch })));
+            await using var store = new SqliteSessionStore(new(Path.Combine(root.FullName, "store.sqlite"),
+                TimeSpan.FromSeconds(5), true), TimeProvider.System);
+            var held = new HeldIntentStore(store);
+            var runtime = Runtime(root.FullName, held, model);
+            try
+            {
+                var session = await runtime.CreateSessionAsync(Guid.NewGuid(), token);
+                var command = Command(session.SessionId, Start());
+                var receipt = await session.SubmitAsync(command, token);
+                var approval = await UntilApproval(session, token);
+                await session.SubmitAsync(Command(session.SessionId, new ResolveApproval(approval, ApprovalDecision.Allow)), token);
+                await held.Entered.Task.WaitAsync(token);
+                if (close)
+                {
+                    // The native transaction has completed but its acknowledgement is held.
+                    // CloseAsync completes its bounded grace period without dispatching it.
+                    var stopped = await session.CloseAsync().WaitAsync(token);
+                    Assert.Equal(ShutdownStatus.ShutdownIncomplete, stopped.Status);
+                    Assert.Equal("before\n", File.ReadAllText(file));
+                    held.Release.TrySetResult();
+                }
+                else
+                {
+                    var interrupt = session.SubmitAsync(Command(session.SessionId,
+                        new InterruptTurn(receipt.TurnId!.Value)), token);
+                    // Actor mailbox duplicate receipt serves as an acknowledgement-independent barrier.
+                    Assert.Equal(receipt, await session.SubmitAsync(command, token));
+                    Assert.False(interrupt.IsCompleted);
+                    Assert.Equal("before\n", File.ReadAllText(file));
+                    held.Release.TrySetResult();
+                    Assert.Equal(ReceiptStatus.Accepted, (await interrupt).Status);
+                }
+                var facts = await UntilTerminal(session, receipt.TurnId!.Value, token);
+                Assert.Single(facts.Select(e => e.Payload).OfType<ToolInvocationPrepared>());
+                var result = Assert.Single(facts.Select(e => e.Payload).OfType<ToolCompleted>()).Result;
+                Assert.Equal(ToolStatus.Cancelled, result.Status);
+                Assert.Equal(SideEffectState.None, result.SideEffectState);
+                Assert.Equal("before\n", File.ReadAllText(file));
+                var durable = Assert.IsType<SessionRead>(await store.ReadAsync(session.SessionId, token));
+                Assert.Single(durable.Journal.Select(e => e.Payload).OfType<TurnCompleted>());
+                Assert.Equal(receipt, await session.SubmitAsync(command, token));
+                if (!close)
+                    Assert.Equal(ShutdownStatus.Closed, (await session.CloseAsync()).Status);
+            }
+            finally
+            {
+                held.Release.TrySetResult();
+                try { await runtime.DisposeAsync(); }
+                catch (AgentRuntimeException ex) when (ex.Error.Code == ErrorCode.ShutdownIncomplete) { }
+            }
+        }
+        finally { root.Delete(true); }
+    }
 }

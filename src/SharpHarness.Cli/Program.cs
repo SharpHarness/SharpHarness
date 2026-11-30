@@ -32,7 +32,7 @@ internal static class Program
     }
 
     internal sealed record Settings(string Workspace, string Database, RuntimeOptions Runtime,
-        CodingAuthorizationOptions Authorization, Guid? Session, bool NoPersist);
+        CodingAuthorizationOptions Authorization, Guid? Session, bool NoPersist, TimeSpan BusyTimeout);
 
     internal static Settings Parse(string[] args)
     {
@@ -40,6 +40,7 @@ internal static class Program
         string? database = null;
         Guid? session = null;
         var noPersist = false;
+        var busyTimeout = TimeSpan.FromSeconds(5);
         var options = new RuntimeOptions(32, 1024, 262144, 262144, 1048576,
             TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(15), TimeSpan.FromSeconds(10));
         var grants = new Dictionary<string, PolicyVerdict>(StringComparer.Ordinal)
@@ -71,6 +72,7 @@ internal static class Program
                     session = id;
                     break;
                 case "--no-persist": noPersist = true; break;
+                case "--busy-timeout": busyTimeout = Seconds(Next()); break;
                 case "--grant":
                 {
                     var parts = Next().Split('=');
@@ -110,7 +112,7 @@ internal static class Program
         database ??= Path.Combine(workspace, ".sharpharness", "store.sqlite");
         return new(workspace, database, options, new(true,
             grants.OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => new CapabilityGrant(g.Key, g.Value)).ToImmutableArray()),
-            session, noPersist);
+            session, noPersist, busyTimeout);
     }
 
     private static int Positive(string value) =>
@@ -133,7 +135,7 @@ internal static class Program
         {
             await output.WriteLineAsync(
                 "--workspace <path> [--database <path>] [--session <guid>] [--grant <capability>=allow|ask|deny] " +
-                "[--approval-timeout <seconds>] [--tool-timeout <seconds>] [--cleanup-grace <seconds>] " +
+                "[--busy-timeout <seconds>] [--approval-timeout <seconds>] [--tool-timeout <seconds>] [--cleanup-grace <seconds>] " +
                 "[--model-timeout <seconds>] [--command-queue-capacity <n>] [--subscriber-buffer <n>] " +
                 "[--max-argument-bytes <n>] [--max-tool-output-bytes <n>] [--max-model-response-bytes <n>] [--no-persist]\n" +
                 "Enter one JSON object per turn: {\"tool\":\"read_file\",\"arguments\":{\"path\":\"README.md\"}}. " +
@@ -154,7 +156,7 @@ internal static class Program
                 return 2;
             }
             var clock = TimeProvider.System;
-            store = new(new(settings.Database, TimeSpan.FromSeconds(5), true), clock);
+            store = new(new(settings.Database, settings.BusyTimeout, true), clock);
             var tools = new CodingTools(new(settings.Workspace), settings.Runtime,
                 new(settings.Runtime.CleanupGracePeriod, true), settings.Database);
             var policy = new CodingPolicy(settings.Authorization);
