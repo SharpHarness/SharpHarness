@@ -171,6 +171,7 @@ public sealed class AgentRuntime : IAgentRuntime
                     c.Receipt.ProtocolVersion != WireCodec.Protocol || !c.PayloadFingerprint.StartsWith("sha256-v1:", StringComparison.Ordinal) ||
                     (c.Receipt.Status == ReceiptStatus.Accepted) != (c.Receipt.Error is null)))
                 throw Failure(ErrorCode.HistoryUnavailable);
+            JournalProjection.Validate(image);
             return image;
         }
         catch (AgentRuntimeException) { throw; }
