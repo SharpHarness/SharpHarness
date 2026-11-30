@@ -1,7 +1,10 @@
 // Copyright 2026 SharpHarness
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
 using SharpHarness.Abstractions;
 using SharpHarness.Coding;
@@ -17,7 +20,7 @@ public sealed class M3CodingRuntimeTests
         TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(5));
     private const string Patch = "--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-before\n+after\n";
     private static AgentRuntime Runtime(string root, ISessionStore store, ScriptedModel model,
-        IToolValidator? validator = null)
+        IToolValidator? validator = null, IToolRegistry? registry = null)
     {
         var coding = new CodingTools(new(root), Options, new(Options.CleanupGracePeriod, true));
         var policy = new CodingPolicy(new(true, [
@@ -25,7 +28,7 @@ public sealed class M3CodingRuntimeTests
             new(CodingCapabilities.WorkspaceWrite, PolicyVerdict.Ask),
             new(CodingCapabilities.ShellExecute, PolicyVerdict.Ask),
             new(CodingCapabilities.GitStatus, PolicyVerdict.Ask)]));
-        return new(model, coding, validator ?? coding, policy, store, [], TimeProvider.System, Options);
+        return new(model, registry ?? coding, validator ?? coding, policy, store, [], TimeProvider.System, Options);
     }
 
     private static async Task GitAsync(string root, CancellationToken token)
@@ -452,6 +455,8 @@ public sealed class M3CodingRuntimeTests
 
     private sealed class HeldIntentStore(SqliteSessionStore real) : IVerifiedDurableStore
     {
+        public SessionCommit? Intent { get; private set; }
+        public CommitResult? Acknowledgement { get; private set; }
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ValueTask<DurableStoreVerification> VerifyDurabilityAsync(CancellationToken token) =>
@@ -466,6 +471,8 @@ public sealed class M3CodingRuntimeTests
             if (commit.Events.Any(e => e.Payload is ToolInvocationPrepared))
             {
                 Assert.Equal(CommitStatus.Committed, result.Status);
+                Intent = commit;
+                Acknowledgement = result;
                 Entered.TrySetResult();
                 await Release.Task;
             }
@@ -537,6 +544,300 @@ public sealed class M3CodingRuntimeTests
                 try { await runtime.DisposeAsync(); }
                 catch (AgentRuntimeException ex) when (ex.Error.Code == ErrorCode.ShutdownIncomplete) { }
             }
+        }
+        finally { root.Delete(true); }
+    }
+
+    // The wrapper counts the real executor entry and records the real trusted
+    // validator's results; it does not fabricate scopes or tool outcomes.
+    private sealed class CountedCoding : IToolRegistry, IToolValidator
+    {
+        private readonly CodingTools _coding;
+        private int _executions;
+        public int Executions => Volatile.Read(ref _executions);
+        public ConcurrentQueue<ToolValidation> Validations { get; } = new();
+        public ImmutableArray<ToolRegistration> Registrations { get; }
+
+        public CountedCoding(string root)
+        {
+            _coding = new(new(root), Options, new(Options.CleanupGracePeriod, true));
+            Registrations = _coding.Registrations.Select(r => r with
+            {
+                Tool = new CountedTool(this, r.Tool)
+            }).ToImmutableArray();
+        }
+
+        public async ValueTask<ToolValidation> ValidateAsync(ToolRegistration registration, ModelToolCall call,
+            CancellationToken token)
+        {
+            var original = _coding.Registrations.Single(r => r.Tool.Definition.ToolId == registration.Tool.Definition.ToolId);
+            var result = await _coding.ValidateAsync(original, call, token);
+            Validations.Enqueue(result);
+            return result;
+        }
+
+        private sealed class CountedTool(CountedCoding owner, IAgentTool inner) : IAgentTool
+        {
+            public ToolDefinition Definition => inner.Definition;
+            public ValueTask<ToolExecutionResult> ExecuteAsync(ToolExecutionRequest request, CancellationToken token)
+            {
+                Interlocked.Increment(ref owner._executions);
+                return inner.ExecuteAsync(request, token);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Killed_cli_with_pending_approval_invalidates_binding_without_replay()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = deadline.Token;
+        var root = Directory.CreateTempSubdirectory("sharpharness-pending-approval-");
+        Process? process = null;
+        try
+        {
+            var file = Path.Combine(root.FullName, "sample.txt");
+            File.WriteAllText(file, "before\n");
+            var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
+            var cli = Path.Combine(RepositoryLayout.Root(), "src", "SharpHarness.Cli", "bin",
+                configuration, "net10.0", "SharpHarness.Cli.dll");
+            var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardInput = true,
+                RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var arg in new[] { cli, "--workspace", root.FullName, "--approval-timeout", "120" })
+                info.ArgumentList.Add(arg);
+            process = Process.Start(info)!;
+            Guid sessionId;
+            while (true)
+            {
+                var line = await process.StandardOutput.ReadLineAsync(token);
+                Assert.NotNull(line);
+                if (line.StartsWith("Session: ", StringComparison.Ordinal))
+                {
+                    sessionId = Guid.Parse(line["Session: ".Length..]);
+                    break;
+                }
+            }
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new
+            {
+                tool = CodingToolIds.ApplyPatch, arguments = new { patch = Patch }
+            }));
+            await process.StandardInput.FlushAsync(token);
+            while (true)
+            {
+                var line = await process.StandardOutput.ReadLineAsync(token);
+                Assert.NotNull(line);
+                // This message is produced only after the committed ApprovalRequested.
+                if (line.StartsWith("Approval required for exact invocation: ", StringComparison.Ordinal))
+                    break;
+            }
+            // No answer sent and no graceful Close: leave the approval unresolved.
+            process.Kill(true);
+            await process.WaitForExitAsync(token);
+            var options = new SqliteSessionStoreOptions(Path.Combine(root.FullName, ".sharpharness", "store.sqlite"),
+                TimeSpan.FromSeconds(5), false);
+            await using var store = new SqliteSessionStore(options, TimeProvider.System);
+            var before = Assert.IsType<SessionRead>(await store.ReadAsync(sessionId, token));
+            var pending = Assert.Single(before.Journal.Select(e => e.Payload).OfType<ApprovalRequested>()).Binding;
+            Assert.DoesNotContain(before.Journal, e => e.Payload is ApprovalResolved or ApprovalInvalidated
+                or ToolInvocationPrepared or ToolCompleted or TurnCompleted);
+            var model = new ScriptedModel();
+            var counted = new CountedCoding(root.FullName);
+            await using var runtime = Runtime(root.FullName, store, model, counted, counted);
+            var session = await runtime.OpenSessionAsync(sessionId, token);
+            var recovered = Assert.IsType<SessionRead>(await store.ReadAsync(sessionId, token));
+            var invalidated = Assert.Single(recovered.Journal.Select(e => e.Payload).OfType<ApprovalInvalidated>());
+            Assert.Equal(pending.ApprovalId, invalidated.ApprovalId);
+            Assert.Equal(pending.InvocationId, invalidated.InvocationId);
+            Assert.Contains(invalidated.Error.Code, new[] { ErrorCode.Cancelled, ErrorCode.ApprovalExpired });
+            var tool = Assert.Single(recovered.Journal.Select(e => e.Payload).OfType<ToolCompleted>()).Result;
+            Assert.Equal(pending.InvocationId, tool.InvocationId);
+            Assert.Equal(ToolStatus.Cancelled, tool.Status);
+            Assert.Equal(SideEffectState.None, tool.SideEffectState);
+            var terminal = Assert.Single(recovered.Journal.Select(e => e.Payload).OfType<TurnCompleted>());
+            Assert.Equal(pending.TurnId, terminal.TurnId);
+            var stale = await session.SubmitAsync(Command(sessionId, new ResolveApproval(pending, ApprovalDecision.Allow)), token);
+            Assert.Equal(ReceiptStatus.Rejected, stale.Status);
+            Assert.Contains(stale.Error!.Code, new[] { ErrorCode.NoActiveTurn, ErrorCode.ApprovalNotFound, ErrorCode.ApprovalExpired });
+            var after = Assert.IsType<SessionRead>(await store.ReadAsync(sessionId, token));
+            Assert.DoesNotContain(after.Journal, e => e.Payload is ApprovalResolved or ToolInvocationPrepared);
+            Assert.Single(after.Journal.Select(e => e.Payload).OfType<ToolCompleted>());
+            Assert.Single(after.Journal.Select(e => e.Payload).OfType<TurnCompleted>());
+            Assert.Empty(model.Requests);
+            Assert.Empty(counted.Validations);
+            Assert.Equal(0, counted.Executions);
+            Assert.Equal("before\n", File.ReadAllText(file));
+            Assert.Equal(ShutdownStatus.Closed, (await session.CloseAsync()).Status);
+        }
+        finally
+        {
+            if (process is not null)
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(true);
+                    await process.WaitForExitAsync();
+                }
+                process.Dispose();
+            }
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task Scope_changes_between_successful_post_approval_check_and_dispatch_check()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var token = deadline.Token;
+        var root = Directory.CreateTempSubdirectory("sharpharness-second-scope-");
+        try
+        {
+            var original = Path.Combine(root.FullName, "original.txt");
+            var replacement = Path.Combine(root.FullName, "replacement.txt");
+            var link = Path.Combine(root.FullName, "sample.txt");
+            File.WriteAllText(original, "before\n");
+            File.WriteAllText(replacement, "before\n");
+            File.CreateSymbolicLink(link, original);
+            var model = new ScriptedModel();
+            model.Calls(Call(0, CodingToolIds.ApplyPatch, JsonSerializer.Serialize(new { patch = Patch })));
+            model.Final();
+            var counted = new CountedCoding(root.FullName);
+            await using var store = new SqliteSessionStore(new(Path.Combine(root.FullName, "store.sqlite"),
+                TimeSpan.FromSeconds(5), true), TimeProvider.System);
+            var held = new HeldIntentStore(store);
+            await using var runtime = Runtime(root.FullName, held, model, counted, counted);
+            var session = await runtime.CreateSessionAsync(Guid.NewGuid(), token);
+            var receipt = await session.SubmitAsync(Command(session.SessionId, Start()), token);
+            var approval = await UntilApproval(session, token);
+            try
+            {
+                Assert.Equal(ReceiptStatus.Accepted, (await session.SubmitAsync(Command(session.SessionId,
+                    new ResolveApproval(approval, ApprovalDecision.Allow)), token)).Status);
+                // The first post-approval re-resolution must have succeeded to
+                // reach this durable intent transaction. Its ACK is still held,
+                // so the second (pre-dispatch) validation cannot have begun.
+                await held.Entered.Task.WaitAsync(token);
+                var checks = counted.Validations.ToArray();
+                Assert.Equal(2, checks.Length);
+                Assert.All(checks, c =>
+                {
+                    Assert.Null(c.Error);
+                    Assert.True(approval.Scope.SequenceEqual(c.Value!.Scope));
+                });
+                Assert.Equal(0, counted.Executions);
+                File.Delete(link);
+                File.CreateSymbolicLink(link, replacement);
+                held.Release.TrySetResult();
+                var facts = await UntilTerminal(session, receipt.TurnId!.Value, token);
+                checks = counted.Validations.ToArray();
+                Assert.Equal(3, checks.Length);
+                Assert.Null(checks[2].Error); // A valid *different* in-workspace scope.
+                Assert.NotNull(checks[2].Value);
+                Assert.False(approval.Scope.SequenceEqual(checks[2].Value!.Scope));
+                Assert.EndsWith("replacement.txt", Assert.Single(checks[2].Value!.Scope).Resource);
+                var intent = Assert.Single(facts.Select(e => e.Payload).OfType<ToolInvocationPrepared>());
+                Assert.Equal(approval.InvocationId, intent.Invocation.InvocationId);
+                var invalidated = Assert.Single(facts.Select(e => e.Payload).OfType<ApprovalInvalidated>());
+                Assert.Equal(approval.ApprovalId, invalidated.ApprovalId);
+                var outcome = Assert.Single(facts.Select(e => e.Payload).OfType<ToolCompleted>()).Result;
+                Assert.Equal(approval.InvocationId, outcome.InvocationId);
+                Assert.Equal(ToolStatus.Rejected, outcome.Status);
+                Assert.Equal(ErrorCode.ApprovalMismatch, outcome.Error?.Code);
+                Assert.Equal(SideEffectState.None, outcome.SideEffectState);
+                Assert.Equal(0, counted.Executions);
+                Assert.Equal("before\n", File.ReadAllText(original));
+                Assert.Equal("before\n", File.ReadAllText(replacement));
+                Assert.Equal("before\n", File.ReadAllText(link));
+                var durable = Assert.IsType<SessionRead>(await store.ReadAsync(session.SessionId, token));
+                Assert.Single(durable.Journal.Select(e => e.Payload).OfType<ToolCallRegistered>());
+                Assert.Single(durable.Journal.Select(e => e.Payload).OfType<ToolCompleted>());
+            }
+            finally { held.Release.TrySetResult(); }
+            Assert.Equal(ShutdownStatus.Closed, (await session.CloseAsync()).Status);
+        }
+        finally { root.Delete(true); }
+    }
+
+    // The store interface returns one result per call, so a duplicate mailbox
+    // delivery must be injected at the Actor's real acknowledgement boundary.
+    // Reflection is test-only; no new production callback or public API.
+    private static async Task<T> OnActor<T>(IAgentSession session, Func<T> action, CancellationToken token)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var answer = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action work = () =>
+        {
+            try { answer.TrySetResult(action()); }
+            catch (Exception ex) { answer.TrySetException(ex); }
+        };
+        Assert.Equal(true, session.GetType().GetMethod("Post", flags)!.Invoke(session, [work]));
+        return await answer.Task.WaitAsync(token);
+    }
+
+    [Fact]
+    public async Task Duplicate_real_intent_ack_after_committed_terminal_is_ignored_by_actor()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var token = deadline.Token;
+        var root = Directory.CreateTempSubdirectory("sharpharness-duplicate-ack-");
+        try
+        {
+            var file = Path.Combine(root.FullName, "sample.txt");
+            File.WriteAllText(file, "before\n");
+            var model = new ScriptedModel();
+            model.Calls(Call(0, CodingToolIds.ApplyPatch, JsonSerializer.Serialize(new { patch = Patch })));
+            model.Final();
+            var counted = new CountedCoding(root.FullName);
+            await using var store = new SqliteSessionStore(new(Path.Combine(root.FullName, "store.sqlite"),
+                TimeSpan.FromSeconds(5), true), TimeProvider.System);
+            var held = new HeldIntentStore(store);
+            await using var runtime = Runtime(root.FullName, held, model, counted, counted);
+            var session = await runtime.CreateSessionAsync(Guid.NewGuid(), token);
+            var receipt = await session.SubmitAsync(Command(session.SessionId, Start()), token);
+            var approval = await UntilApproval(session, token);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var actorType = session.GetType();
+            var inFlight = actorType.GetField("_inFlight", flags)!;
+            var image = actorType.GetField("_image", flags)!;
+            var finish = actorType.GetMethod("FinishCommit", flags)!;
+            try
+            {
+                await session.SubmitAsync(Command(session.SessionId, new ResolveApproval(approval, ApprovalDecision.Allow)), token);
+                await held.Entered.Task.WaitAsync(token);
+                var captured = await OnActor(session, () => (Work: inFlight.GetValue(session), Before: image.GetValue(session)), token);
+                Assert.NotNull(captured.Work);
+                Assert.NotNull(captured.Before);
+                Assert.NotNull(held.Intent);
+                Assert.NotNull(held.Acknowledgement);
+                held.Release.TrySetResult();
+                var facts = await UntilTerminal(session, receipt.TurnId!.Value, token);
+                Assert.Equal(TurnStatus.Completed, Assert.Single(facts.Select(e => e.Payload).OfType<TurnCompleted>()).Status);
+                Assert.Equal(1, counted.Executions);
+                Assert.Equal("after\n", File.ReadAllText(file));
+                var before = Assert.IsType<SessionRead>(await store.ReadAsync(session.SessionId, token));
+                var actorBefore = await OnActor(session, () => WireCodec.Fingerprint((SessionRead)image.GetValue(session)!), token);
+                // Obtain an actual duplicate result from the same SQLite commit,
+                // then deliver it to the very same original CommitWork.
+                var duplicate = await store.CommitAsync(held.Intent!, token);
+                Assert.Equal(held.Acknowledgement, duplicate);
+                var actorAfter = await OnActor(session, () =>
+                {
+                    finish.Invoke(session, [captured.Work, captured.Before, held.Intent, duplicate]);
+                    finish.Invoke(session, [captured.Work, captured.Before, held.Intent, duplicate]);
+                    return WireCodec.Fingerprint((SessionRead)image.GetValue(session)!);
+                }, token);
+                Assert.Equal(actorBefore, actorAfter);
+                var after = Assert.IsType<SessionRead>(await store.ReadAsync(session.SessionId, token));
+                Assert.Equal(WireCodec.Fingerprint(before), WireCodec.Fingerprint(after));
+                Assert.Equal(before.Version, after.Version);
+                Assert.Equal(before.LastSequence, after.LastSequence);
+                Assert.Single(after.Journal.Select(e => e.Payload).OfType<TurnCompleted>());
+                Assert.Single(after.Journal.Select(e => e.Payload).OfType<ToolCompleted>());
+                Assert.Single(after.Journal.Select(e => e.Payload).OfType<ToolInvocationPrepared>());
+                Assert.Equal(1, counted.Executions);
+                Assert.Equal("after\n", File.ReadAllText(file));
+            }
+            finally { held.Release.TrySetResult(); }
+            Assert.Equal(ShutdownStatus.Closed, (await session.CloseAsync()).Status);
         }
         finally { root.Delete(true); }
     }
