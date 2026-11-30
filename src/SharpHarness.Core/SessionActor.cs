@@ -133,16 +133,20 @@ internal sealed partial class SessionActor : IAgentSession
         var slots = control ? _controlSlots : _normalSlots;
         await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
         var answer = new TaskCompletionSource<CommandReceipt>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Capacity covers both the mailbox and admitted commands waiting for a
+        // journal acknowledgement. Cancelling the caller's wait does not free
+        // the slot until the underlying command outcome is known.
+        _ = answer.Task.ContinueWith(completed =>
+        {
+            _ = completed.Exception;
+            slots.Release();
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         if (!Post(() =>
         {
             try { Admit(command, fingerprint, answer); }
             catch (Exception ex) { answer.TrySetException(ex); }
-            finally { slots.Release(); }
         }))
-        {
-            slots.Release();
-            throw AgentRuntime.Failure(ErrorCode.SessionClosing);
-        }
+            answer.TrySetException(AgentRuntime.Failure(ErrorCode.SessionClosing));
         return await answer.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -204,7 +208,7 @@ internal sealed partial class SessionActor : IAgentSession
                 error = TurnError(interrupt.TurnId);
                 if (error is null && _turn is { } running)
                 {
-                    running.Stop(CompletionReason.UserInterrupted);
+                    StopTurn(running, CompletionReason.UserInterrupted);
                     events = [new TurnInterruptRequested(interrupt.TurnId)];
                 }
                 break;
@@ -236,17 +240,17 @@ internal sealed partial class SessionActor : IAgentSession
         var record = new CommandRecord(command.CommandId, fingerprint, receipt);
         var waitingCommand = new PendingCommand(fingerprint, [answer]);
         _pendingCommands.Add(command.CommandId, waitingCommand);
-        Enqueue(turnId, command.CommandId, events, record, () =>
+        _ = ObserveCompletion(Enqueue(turnId, command.CommandId, events, record, () =>
         {
             after?.Invoke();
             _pendingCommands.Remove(command.CommandId);
             foreach (var waiter in waitingCommand.Waiters)
                 waiter.TrySetResult(receipt);
-        });
+        }));
     }
 
     private AgentError? TurnError(Guid id) =>
-        _turn is null ? new(ErrorCode.NoActiveTurn, RecoveryGuidance.SubmitNewCommand) :
+        _turn is null || _turn.TerminalReserved ? new(ErrorCode.NoActiveTurn, RecoveryGuidance.SubmitNewCommand) :
         _turn.Id != id ? new(ErrorCode.TurnMismatch, RecoveryGuidance.SubmitNewCommand) : null;
 
     private static bool ValidUserContent(ImmutableArray<ContentPart> content) =>
@@ -366,7 +370,8 @@ internal sealed partial class SessionActor : IAgentSession
     private void Fault(AgentError error)
     {
         _fault ??= error;
-        _turn?.Stop(CompletionReason.StorageError);
+        if (_turn is { } turn)
+            StopTurn(turn, CompletionReason.StorageError, error);
         foreach (var command in _pendingCommands.Values)
             foreach (var waiter in command.Waiters)
                 waiter.TrySetException(new AgentRuntimeException(error));
@@ -391,7 +396,8 @@ internal sealed partial class SessionActor : IAgentSession
             var running = await Ask(() =>
             {
                 _closing = true;
-                _turn?.Stop(CompletionReason.SessionClosing);
+                if (_turn is { } turn)
+                    StopTurn(turn, CompletionReason.SessionClosing);
                 return _turn?.Run;
             }).ConfigureAwait(false);
             if (running is not null)
@@ -434,6 +440,22 @@ internal sealed partial class SessionActor : IAgentSession
         }
     }
 
+    private void Track(Task task)
+    {
+        if (!_workers.Add(task))
+            return;
+        _ = task.ContinueWith(completed =>
+        {
+            _ = completed.Exception;
+            Post(() => _workers.Remove(completed));
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private void StopTurn(Turn turn, CompletionReason reason, AgentError? error = null)
+    {
+        Track(turn.Stop(reason, error));
+    }
+
     private static async Task ObserveCompletion(Task task)
     {
         try { await task.ConfigureAwait(false); }
@@ -473,18 +495,34 @@ internal sealed partial class SessionActor : IAgentSession
         internal int ToolCalls { get; set; }
         internal long? TotalTokens { get; set; } = 0;
         internal CompletionReason? StopReason { get; private set; }
+        internal AgentError? StopError { get; private set; }
+        internal bool TerminalReserved { get; set; }
         internal bool Cancelled { get { lock (_dispatchGate) return StopReason is not null; } }
         private readonly object _dispatchGate = new();
-        internal bool Claim()
+        private Task? _cancellation;
+        internal bool Claim(Action? claimed)
         {
             lock (_dispatchGate)
-                return StopReason is null;
+            {
+                if (StopReason is not null)
+                    return false;
+                // The enqueue of the claim and revocation share a short gate.
+                // No adapter code runs while the gate is held.
+                claimed?.Invoke();
+                return true;
+            }
         }
-        internal void Stop(CompletionReason reason)
+        internal Task Stop(CompletionReason reason, AgentError? error)
         {
             lock (_dispatchGate)
-                StopReason ??= reason;
-            _ = ObserveCompletion(Cancellation.CancelAsync());
+            {
+                if (StopReason is null)
+                {
+                    StopReason = reason;
+                    StopError = error;
+                }
+                return _cancellation ??= Cancellation.CancelAsync();
+            }
         }
     }
 }
