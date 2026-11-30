@@ -67,7 +67,7 @@ public sealed class SqliteSessionStoreTests
     {
         var root = RepositoryLayout.Root();
         const string header = "// Copyright 2026 SharpHarness\n// SPDX-License-Identifier: Apache-2.0\n\n";
-        var spec = File.ReadAllText(Path.Combine(root, "docs/specifications/contracts-v0.1.md"));
+        var spec = File.ReadAllText(Path.Combine(root, "docs/specifications/contracts-v0.1.md")).Replace("\r\n", "\n", StringComparison.Ordinal);
         foreach (var (section, name) in new[] { (6, "Contracts.cs"), (7, "CodingContracts.cs") })
         {
             var heading = spec.IndexOf($"### {section}.2 ", StringComparison.Ordinal);
@@ -75,7 +75,7 @@ public sealed class SqliteSessionStoreTests
             var end = spec.IndexOf("\n```", start, StringComparison.Ordinal) + 1;
             Assert.True(start > heading && end > start);
             var body = spec[start..end];
-            var file = File.ReadAllText(Path.Combine(root, "src/SharpHarness.Abstractions", name));
+            var file = File.ReadAllText(Path.Combine(root, "src/SharpHarness.Abstractions", name)).Replace("\r\n", "\n", StringComparison.Ordinal);
             Assert.Equal(header + body, file);
             if (section == 6)
                 Assert.Equal("23f35956a771a3eb56c28660fbfddc5acd5f96e42360f301b1f4a810314fc207",

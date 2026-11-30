@@ -134,7 +134,7 @@ internal sealed class UnifiedPatch
             if (workspace.Resolve(edit.Path, mutation: true) != edit.Path ||
                 Directory.Exists(edit.Path) || File.Exists(edit.Path) == edit.Create)
                 throw Invalid();
-            var source = edit.Create ? "" : File.ReadAllText(edit.Path, Utf8);
+            var source = edit.Create ? "" : Utf8.GetString(File.ReadAllBytes(edit.Path));
             if (source.Contains('\0') || (source.Length != 0 && !source.EndsWith('\n')))
                 throw Invalid(); // no-newline marker is not silently ignored
             var newline = source.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";

@@ -432,7 +432,7 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
     }
 
     public ValueTask<SessionRead?> ReadAsync(Guid sessionId, CancellationToken cancellationToken) =>
-        ExecuteAsync(connection =>
+        ExecuteAsync<SessionRead?>(connection =>
         {
             using var tx = connection.BeginTransaction();
             var full = ReadFull(connection, tx, sessionId);
@@ -468,7 +468,7 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
         }, cancellationToken);
 
     public ValueTask<SessionSnapshot?> ReadLatestCompatibleSnapshotAsync(Guid sessionId, CancellationToken cancellationToken) =>
-        ExecuteAsync(connection =>
+        ExecuteAsync<SessionSnapshot?>(connection =>
         {
             using var tx = connection.BeginTransaction();
             var full = ReadFull(connection, tx, sessionId);

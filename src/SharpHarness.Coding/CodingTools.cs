@@ -249,8 +249,14 @@ public sealed class CodingTools : IToolRegistry, IToolValidator
                     return Success(output.ToString(), truncated);
                 }
                 case CodingToolIds.ApplyPatch:
-                    UnifiedPatch.Parse(String(args, "patch"), _workspace).Apply(_workspace, token, Started);
+                {
+                    var patch = UnifiedPatch.Parse(String(args, "patch"), _workspace);
+                    if (!patch.Paths.Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal)
+                        .SequenceEqual(invocation.Scope.Select(p => p.Resource)))
+                        return Failure(ErrorCode.ScopeUnresolved, false);
+                    patch.Apply(_workspace, token, Started);
                     return Success("Patch applied.", changed: true);
+                }
                 case CodingToolIds.RunCommand:
                 case CodingToolIds.GitStatus:
                 {
