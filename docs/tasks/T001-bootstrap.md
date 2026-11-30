@@ -1,9 +1,19 @@
 # Task T001: Initialize the .NET solution (Coding Agent handoff)
 
-**Status: APPROVED FOR IMPLEMENTATION (2026-10-21, product owner).** M0 architecture v0.1 was formally accepted and closed on 2026-10-21. T001 is **authorized as a strictly scoped M1 .NET 10 scaffold task only**; coding is **not yet complete or accepted**. See [T001 readiness review](../review/t001-readiness-review.md).  
+**Status: Accepted / Completed (2026-11-30; independently accepted and merged into `main`).** M0 architecture v0.1 was formally accepted and closed on 2026-10-21. T001 was approved for implementation on 2026-10-21 as a strictly scoped M1 .NET 10 scaffold task only. T001-A01 through T001-A08 passed; Issue #2 is closed as completed. This status does not authorize subsequent phases. See [T001 readiness review](../review/t001-readiness-review.md).  
 **Owner:** Product owner (approval) / Architecture-review agent (specification, test and acceptance) / Coding Agent (implementation).
 
-## Approved implementation handoff constraints (2026-10-21)
+## Completion record (2026-11-30)
+
+- **Independent acceptance:** T001-A01 through T001-A08 — Pass; see the [readiness review criteria](../review/t001-readiness-review.md) and [owner-authorized closure record](https://github.com/SharpHarness/SharpHarness/issues/2#issuecomment-7284425521).
+- [PR #3](https://github.com/SharpHarness/SharpHarness/pull/3) merged into `feat/t001-dotnet10-bootstrap` at [`ad5ea11dedc72d9a7a4b8283fbc40a728fb5ed37`](https://github.com/SharpHarness/SharpHarness/commit/ad5ea11dedc72d9a7a4b8283fbc40a728fb5ed37).
+- [PR #8](https://github.com/SharpHarness/SharpHarness/pull/8) merged into `main` at [`30e1a77499e6b9d640496c3e7c5fb769020a8223`](https://github.com/SharpHarness/SharpHarness/commit/30e1a77499e6b9d640496c3e7c5fb769020a8223).
+- [Issue #2](https://github.com/SharpHarness/SharpHarness/issues/2): Closed / Completed.
+- [Post-merge main push CI 46451017240](https://github.com/SharpHarness/SharpHarness/actions/runs/46451017240): completed / success on `30e1a77499e6b9d640496c3e7c5fb769020a8223`. Each of [Ubuntu](https://github.com/SharpHarness/SharpHarness/actions/runs/46451017240/job/141961277133), [Windows](https://github.com/SharpHarness/SharpHarness/actions/runs/46451017240/job/141961276466), and [macOS](https://github.com/SharpHarness/SharpHarness/actions/runs/46451017240/job/141961277190) used SDK 10.0.404, restored eight projects, built with zero warnings/errors, and passed six discovered tests. Intel macOS was not separately verified.
+
+G001 / Rulesets remain paused by owner decision; integration-branch cleanup is deferred to the owner. M2/M3, NuGet/TUI publishing, CodeQL and AI Review are not authorized by this completion.
+
+## Approved implementation handoff constraints (2026-10-21; historical)
 
 - **Task version:** T001 v0.1, approved by product owner. Authority extends **only** to the allowed files/scaffold scope and acceptance checks in this brief and the [readiness review](../review/t001-readiness-review.md).
 - **Branching / delivery (T001-D01, revised by owner on 2026-10-22):** PR #1 was merged into `main`. The stable **T001 integration/delivery target** is `feat/t001-dotnet10-bootstrap`, created from the approved M0 baseline. Cursor Cloud Agent or any Coding Agent MAY create and work on its own temporary `cursor/...` or other source branch. It MUST deliver a reviewable **implementation PR whose base/target is `feat/t001-dotnet10-bootstrap`**, not `main`. The coding branch name and local workspace are not prescribed. Do NOT push implementation directly to `main` or auto-merge any PR. Following T001-A01..A08 independent review and approval, the agent implementation PR may be merged into the T001 integration branch; completing T001 later requires a **separate integration PR `feat/t001-dotnet10-bootstrap` → `main`**, independent review and owner merge authorization. If Cursor creates a PR against `main` by default, correct its base to the T001 integration branch before review.

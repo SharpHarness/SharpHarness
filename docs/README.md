@@ -15,7 +15,7 @@
 7. [M0-B01 契约评审](specifications/m0-contract-decisions-v0.1.md)：C01–C07 已批准；M0-B01 总验收 PASS，M0 总体已正式验收关闭；[现有契约类型目录](specifications/contracts-v0.1.md) 仍为 Draft。
 8. [测试策略](testing/test-strategy.md)、[Review 清单](review/review-checklist.md)。
 9. [CI/CD 与发布总体架构 v0.1](ci-cd/overview.md)：分支、PR 质量门禁、NuGet/TUI 发布设计，**Accepted（2026-11-30，PR #6 已合并）；Rulesets/Release Actions 尚未实施**。
-10. [实施任务 T001](tasks/T001-bootstrap.md)：**Approved for Implementation（2026-10-21）**，仅可实施 M1 工程骨架；[T001 准备评审](review/t001-readiness-review.md) 定义实施约束及 T001-A01～A08 验收；代码尚未验收。
+10. [实施任务 T001](tasks/T001-bootstrap.md)：**Accepted / Completed（2026-11-30，PR #8 已合入 `main`）**，仅 M1 工程骨架；[T001 准备评审](review/t001-readiness-review.md) 的 T001-A01～A08 已独立验收通过，合并后三平台 CI 全绿，Issue #2 已关闭。
 
 ## 架构决策记录
 
@@ -30,7 +30,7 @@
 
 - **M0 已正式 CLOSED / Accepted（2026-10-21）**：[六项 ADR](adr/0001-thin-kernel.md)、[C01–C07](specifications/m0-contract-decisions-v0.1.md) 和 [M0 Final Review](review/m0-consistency-review.md) 全部签署完成；随后 T001 已单独获准实施，架构 PR #1 亦经另行批准后合并入 `main`。
 - CLI 首版是否默认开启权限审批及本地持久化？建议是。
-- T001 已获得单独实施授权（2026-10-21）；具体交付、三个 OS 的 CI 和 T001-A01～A08 必须在独立实施 PR 中通过审查，尚未运行或验收。
+- T001 已按原授权范围完成独立验收并合入 `main`；[交付与验收记录](tasks/T001-bootstrap.md) 已归档。M2/M3 仍须单独批准。
 - 开源许可证已确定为 Apache License 2.0，并通过 PR #5 合并到 `main`（2026-10-23 前）；后续原创 C# 源码按 `AGENTS.md` 使用 SharpHarness 版权头与 SPDX 声明。
 
-六项 ADR、七项行为契约及 M0 文档复核均已正式通过，M0 已关闭。**T001 仅工程骨架已批准实施，尚未完成或通过验收；架构 PR #1 已合并到 `main`。Coding Agent 可在自建分支开发，交付 PR 统一以 `feat/t001-dotnet10-bootstrap` 为目标；T001 集成完成后，再由独立 PR 提交 `main` 审批。任何 PR 不自动合并；M2/M3 未授权。**
+六项 ADR、七项行为契约及 M0 文档复核均已正式通过，M0 已关闭。**T001 工程骨架已独立验收并合入 `main`，Issue #2 已关闭。PR #3 已合入 `feat/t001-dotnet10-bootstrap`，PR #8 已合入 `main`；合并后三平台 CI 已通过。任何 PR 不自动合并；M2/M3 未授权。**
