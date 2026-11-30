@@ -84,7 +84,7 @@ internal sealed partial class SessionActor
             var failure = new AgentError(expired ? ErrorCode.BudgetExceeded : timeoutCode, RecoveryGuidance.None);
             await Ask(() =>
             {
-                Track(leaseCancellation);
+                Track(leaseCancellation!);
                 StopTurn(turn, expired ? CompletionReason.TimeLimit :
                     timeoutCode == ErrorCode.ModelTimeout ? CompletionReason.ModelError : CompletionReason.RuntimeError, failure);
                 return true;
