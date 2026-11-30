@@ -177,7 +177,7 @@ internal sealed partial class SessionActor
                     await CommitAsync(turn.Id, call.InvocationId, [new ToolCompleted(call.RequestId, result)]).ConfigureAwait(false);
                     if (result.Status == ToolStatus.Unknown)
                         throw new TurnFailure(CompletionReason.RuntimeError,
-                            new(ErrorCode.ToolFailure, RecoveryGuidance.RequiresReconciliation));
+                            result.Error ?? new(ErrorCode.ToolFailure, RecoveryGuidance.RequiresReconciliation));
                 }
             }
         }
@@ -482,9 +482,10 @@ internal sealed partial class SessionActor
         {
             decision = await Operation(turn, Remaining(turn),
                 async token => await _runtime.Policy.EvaluateAsync(invocation, token).ConfigureAwait(false)).ConfigureAwait(false);
-            if (decision is null || !Enum.IsDefined(decision.Verdict))
+            if (decision is null || !Enum.IsDefined(decision.Verdict) || string.IsNullOrWhiteSpace(decision.Reason) ||
+                Encoding.UTF8.GetByteCount(decision.Reason) > _runtime.Options.MaxArgumentBytes)
                 return Reject(ErrorCode.PolicyFailure);
-            decision = decision with { Reason = decision.Verdict.ToString() };
+            decision = WireCodec.Snapshot(decision);
         }
         catch (OperationCanceledException) { throw; }
         catch (TurnFailure) { throw; }
