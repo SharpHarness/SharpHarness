@@ -468,6 +468,7 @@ internal sealed partial class SessionActor : IAgentSession
         internal long ApprovalStarted { get; set; }
         internal TimeSpan ApprovalDuration { get; set; }
         internal bool ResolutionReserved { get; set; }
+        internal HashSet<Guid> Dispatched { get; } = [];
         internal int ModelCalls { get; set; }
         internal int ToolCalls { get; set; }
         internal long? TotalTokens { get; set; } = 0;
