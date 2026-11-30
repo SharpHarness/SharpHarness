@@ -71,12 +71,14 @@ internal sealed class ObservationSlot
             throw AgentRuntime.Failure(ErrorCode.InvalidCursor);
         Observer observer;
         ImmutableArray<AgentEventEnvelope> history;
+        long cursor;
+        long highWater;
         Guid id;
         lock (Gate)
         {
             var image = Image ?? throw AgentRuntime.Failure(ErrorCode.SessionNotFound);
             id = image.SessionId;
-            var cursor = request.Cursor switch
+            cursor = request.Cursor switch
             {
                 CursorKind.FromBeginning => 0,
                 CursorKind.LiveOnly => image.LastSequence,
@@ -84,10 +86,10 @@ internal sealed class ObservationSlot
             };
             if (cursor > image.LastSequence)
                 throw AgentRuntime.Failure(ErrorCode.InvalidCursor);
-            history = image.Journal.Where(e => e.Sequence > cursor).ToImmutableArray();
-            if (history.Length != image.LastSequence - cursor ||
-                history.Where((e, i) => e.Sequence != cursor + i + 1).Any())
-                throw AgentRuntime.Failure(ErrorCode.HistoryUnavailable);
+            // Capture the immutable acknowledged image and register live delivery
+            // under one gate. Iteration/validation of history occurs off the Actor.
+            history = image.Journal;
+            highWater = image.LastSequence;
             observer = new(request.BufferCapacity);
             if (Fault is not null || Stopped)
                 observer.End(Fault);
@@ -96,20 +98,27 @@ internal sealed class ObservationSlot
         }
         try
         {
-            foreach (var item in history)
+            if (history.Length != highWater)
+                throw AgentRuntime.Failure(ErrorCode.HistoryUnavailable);
+            for (var index = cursor; index < highWater; index++)
             {
                 token.ThrowIfCancellationRequested();
                 observer.ThrowIfOverflow();
+                var item = history[checked((int)index)];
+                if (item.Sequence != index + 1)
+                    throw AgentRuntime.Failure(ErrorCode.HistoryUnavailable);
                 yield return new(WireCodec.Protocol, id, new CommittedFact(item));
             }
 
             while (await observer.Reader.WaitToReadAsync(token).ConfigureAwait(false))
             {
                 observer.ThrowIfOverflow();
-                if (observer.TakeLoss())
-                    yield return new(WireCodec.Protocol, id, new EphemeralLoss());
-                if (observer.Reader.TryRead(out var item))
-                    yield return item;
+                if (observer.TryTake(out var item, out var loss))
+                {
+                    if (loss)
+                        yield return new(WireCodec.Protocol, id, new EphemeralLoss());
+                    yield return item!;
+                }
             }
             if (observer.TakeLoss())
                 yield return new(WireCodec.Protocol, id, new EphemeralLoss());
@@ -126,6 +135,7 @@ internal sealed class ObservationSlot
     private sealed class Observer
     {
         private readonly Channel<AgentNotification> _channel;
+        private readonly object _deliveryGate = new();
         private AgentError? _error;
         private int _loss;
         internal Observer(int size)
@@ -141,17 +151,33 @@ internal sealed class ObservationSlot
         internal ChannelReader<AgentNotification> Reader => _channel.Reader;
         internal bool Offer(AgentNotification value, bool durable)
         {
-            if (_channel.Writer.TryWrite(value))
-                return true;
-            if (!durable)
+            lock (_deliveryGate)
             {
-                Interlocked.Exchange(ref _loss, 1);
-                return true;
+                if (_channel.Writer.TryWrite(value))
+                    return true;
+                if (!durable)
+                {
+                    Interlocked.Exchange(ref _loss, 1);
+                    return true;
+                }
+                End(new(ErrorCode.SubscriptionOverflow, RecoveryGuidance.ResumeFromProcessedSequence));
+                return false;
             }
-            End(new(ErrorCode.SubscriptionOverflow, RecoveryGuidance.ResumeFromProcessedSequence));
-            return false;
         }
         internal bool TakeLoss() => Interlocked.Exchange(ref _loss, 0) != 0;
+        internal bool TryTake(out AgentNotification? value, out bool loss)
+        {
+            lock (_deliveryGate)
+            {
+                if (!_channel.Reader.TryRead(out value))
+                {
+                    loss = false;
+                    return false;
+                }
+                loss = TakeLoss();
+                return true;
+            }
+        }
         internal void End(AgentError? error)
         {
             if (error is not null)
