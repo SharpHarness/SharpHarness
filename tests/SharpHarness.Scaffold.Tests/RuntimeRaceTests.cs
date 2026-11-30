@@ -34,7 +34,7 @@ public sealed class RuntimeRaceTests
         var two = await second.SubmitAsync(Command(second.SessionId, Start() with { Content = [new TextPart("two")] }), watchdog.Token);
         var secondFacts = await UntilTerminal(second, two.TurnId!.Value, watchdog.Token);
         Assert.Equal(TurnStatus.Completed, Terminal(secondFacts).Status);
-        var request = Assert.Single(f.Model.Requests.Where(r => r.SessionId == second.SessionId));
+        var request = Assert.Single(f.Model.Requests, r => r.SessionId == second.SessionId);
         Assert.Equal("two", Assert.IsType<TextPart>(Assert.Single(Assert.Single(request.Messages).Content)).Text);
         Assert.All(secondFacts, e => Assert.Equal(second.SessionId, e.SessionId));
         await first.SubmitAsync(Command(first.SessionId, new InterruptTurn(one.TurnId!.Value)), watchdog.Token);
