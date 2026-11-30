@@ -580,7 +580,7 @@ internal sealed partial class SessionActor
                 preClaim: () =>
                 {
                     if (WireCodec.Fingerprint(registered.Definition) != WireCodec.Fingerprint(registered.Registration.Tool.Definition))
-                        throw AgentRuntime.Failure(ErrorCode.ExternalExecutionNotSupported);
+                        throw AgentRuntime.Failure(approval is null ? ErrorCode.ExternalExecutionNotSupported : ErrorCode.ApprovalMismatch);
                 },
                 claimGuard: () =>
                 {
@@ -601,6 +601,10 @@ internal sealed partial class SessionActor
         {
             var dispatched = await Ask(() => turn.Dispatched.Contains(call.InvocationId)).ConfigureAwait(false);
             var code = ex is AgentRuntimeException runtimeError ? runtimeError.Error.Code : ErrorCode.ToolFailure;
+            if (!dispatched && approval is not null)
+                await CommitAsync(turn.Id, approval.ApprovalId,
+                    [new ApprovalInvalidated(approval.ApprovalId, invocation.InvocationId,
+                        new(code, RecoveryGuidance.None))]).ConfigureAwait(false);
             return dispatched ? Result(call, ToolStatus.Unknown, code, SideEffectState.Unknown) : Reject(code);
         }
     }
