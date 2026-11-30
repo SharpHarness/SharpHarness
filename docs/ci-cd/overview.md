@@ -113,8 +113,8 @@ agent/task-part-C ─┘
 
 #### 启用顺序与验证要求
 
-- T001 的 `ci.yml` 位于 PR 工作分支，尚未合入 `main`。启用 Required Checks 前，先在真实 PR 的 Checks 页面核实三个状态检查的**准确名称、来源和同一提交上的结果**。
-- PR #3 当前目标为 `feat/t001-dotnet10-bootstrap`，其三平台 Workflow 已在 2026-10-22 的 Run 39742956682 成功；该历史成功不能代替后续提交的重新验证，也不等于 T001 已验收。
+- T001 的 `ci.yml` 已通过 PR #8 合入 `main`（2026-11-30），合并后三平台 CI 已通过。启用 Required Checks 前，先在真实 PR 的 Checks 页面核实三个状态检查的**准确名称、来源和同一提交上的结果**。
+- PR #3 原目标为 `feat/t001-dotnet10-bootstrap`，现已合并；最终 PR #8 已合入 `main`。历史 Run 39742956682 不能代替后续提交的重新验证；最新验收证据见 [T001 结项记录](../tasks/T001-bootstrap.md)。
 - 分别验证必需检查**失败、缺失或仍在等待**时，GitHub UI 确实禁止合并。通过测试后保留 PR 链接、提交 SHA 和运行结果作为验收证据。
 - `main` 的保护规则是长期规则；T001 集成分支规则只服务于当前任务。不要因为临时分支的 CI 配置而降低 `main` 的要求。
 - 第一阶段不强制要求独立 Reviewer 审批或所有 Review Conversation 已解决；这类协作规则应在具备明确审查角色并确认不会造成单维护者死锁后另行决定。
@@ -216,7 +216,7 @@ TUI 是最终用户运行的应用，**不是将三平台 SDK 构建等同于三
 
 | 候选 Workflow | 触发条件 | 责任 | 当前状态 |
 | --- | --- | --- | --- |
-| `ci.yml` | PR 到 `main` / 明确集成目标；`main` push | 三平台 restore/build/test | T001 PR #3 中已实现并有三 OS 证据；**尚未合入** |
+| `ci.yml` | PR 到 `main` / 明确集成目标；`main` push | 三平台 restore/build/test | T001 PR #3 已实现，PR #8 已合入 `main`；[合并后三平台 CI](https://github.com/SharpHarness/SharpHarness/actions/runs/46451017240) 已通过 |
 | `pr-quality.yml`（或合并至 `ci.yml`） | PR | 格式、Analyzer、架构边界和独立审阅 | 规划，G001 后续阶段 |
 | `release.yml` | 仅 `workflow_dispatch` 手动触发；选择 `main` 运行并输入目标 `release_tag`，不监听 Tag push | 校验目标版本/提交/发行范围，构建、测试、产物验证与发行协调 | 规划，首次发行前 |
 | `publish-nuget.yml`（可作为 Release Job） | 仅由受控 Release 调用 | 发行批准后向 nuget.org 推送 | 规划，首次 SDK 发行前 |
@@ -253,7 +253,9 @@ TUI 是最终用户运行的应用，**不是将三平台 SDK 构建等同于三
 - [ ] 负责人审查本总体设计，确认默认单级 PR、明确多级例外、`main` 必需门禁、Tag 发版以及分发边界。
 - [ ] 本文档通过独立文档 PR 合入 `main`；**不改动 T001 PR #3，不变更 Actions/Rulesets，也不触发正式发布**。
 
-### 阶段 B：G001 基础质量门禁（优先于 T001 最终合入 `main`）
+### 阶段 B：G001 基础质量门禁（原计划优先于 T001 最终合入 `main`）
+
+**实施状态：按 Owner 决定暂停 Rulesets 配置及门禁负面验证；不代表已完成技术强制门禁。**
 
 - [ ] 审视 T001 的 `ci.yml` 实际目标 PR 和最新 SHA，确认三个平台 Check 的准确名称、来源、触发条件。
 - [ ] 为长期 `main` 配置 Ruleset：PR required、三个 OS 状态检查 required、严格的分支最新性要求、禁止 force push/deletion；不配置允许绕过必需检查的 bypass actor。
@@ -264,9 +266,9 @@ TUI 是最终用户运行的应用，**不是将三平台 SDK 构建等同于三
 
 ### 阶段 C：独立审查及合并 T001
 
-- [ ] 独立完成 T001-A01～A08 验收并核对新增 C# 源码的 Apache-2.0 版权头（如果本次有新增 C# 文件）。
-- [ ] 经 Owner 明确授权后执行 PR #3 → T001 集成分支；再创建单独的 T001 集成分支 → `main` PR，并以主干 Required Checks 为最终入库门禁。
-- [ ] 确认 T001 最终 PR 已合并到 `main` 且独立验收完成后，再清理临时集成分支 `feat/t001-dotnet10-bootstrap` 及其专属临时规则；不自动开始 M2/M3。
+- [x] 独立完成 T001-A01～A08 验收并核对新增 C# 源码的 Apache-2.0 版权头（2026-11-30）。
+- [x] 经 Owner 明确授权后，PR #3 合入集成分支，PR #8 在三个规定的 CI 检查全部通过后合入 `main`；[main Push CI 46451017240](https://github.com/SharpHarness/SharpHarness/actions/runs/46451017240) 三平台全绿，Issue #2 已关闭。Rulesets 强制门禁仍未实施。
+- [ ] 临时集成分支 `feat/t001-dotnet10-bootstrap` 清理由 Owner 稍后自行处理；本次保留所有分支，不配置或修改 Rulesets，不自动开始 M2/M3。
 
 ### 阶段 D：增强自动审阅（G001 后续）
 
@@ -287,7 +289,9 @@ TUI 是最终用户运行的应用，**不是将三平台 SDK 构建等同于三
 - [ ] 选定终端 UI/可执行项目和首批 RID；实现发行矩阵、可运行冒烟测试、制品校验和 GitHub Release。
 - [ ] 签名、公证、系统包管理器发行等另行决策，避免在 T001/G001 中预支工作。
 
-## 13. 当前仓库实况（快照，2026-10-28）
+## 13. 仓库实况（历史快照，2026-10-28）
+
+**2026-11-30 状态更新：** T001 已独立验收并通过 PR #8 合入 `main`（`30e1a77499e6b9d640496c3e7c5fb769020a8223`），Issue #2 已关闭，合并后 CI Run 46451017240 三平台通过。PR #3 已合入集成分支（`ad5ea11`）；详见 [T001 结项记录](../tasks/T001-bootstrap.md)。PR #6/#7 已合入，CI/CD 设计已 Accepted。G001 Rulesets 仍暂停；以下条目仅保留原设计时的历史记录。
 
 - `main` 已包含 Apache License 2.0（PR #5 merged）；T001 工程骨架仍未合入 `main`。
 - T001 PR #3 仍为 Draft，源 `cursor/t001-dotnet10-scaffold-64b7`，目标 `feat/t001-dotnet10-bootstrap`，未合并。

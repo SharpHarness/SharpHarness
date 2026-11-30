@@ -1,16 +1,16 @@
 # T001 Implementation Readiness Review · v0.1
 
-- **Status:** **REVIEW COMPLETE; T001 APPROVED FOR IMPLEMENTATION BY PRODUCT OWNER (2026-10-21)**. Work/results remain unverified and require independent acceptance.
+- **Status:** **REVIEW COMPLETE; T001 APPROVED FOR IMPLEMENTATION BY PRODUCT OWNER (2026-10-21)**. This is the historical readiness review; the subsequent independent T001-A01–A08 acceptance and delivery to `main` were completed on 2026-11-30. See the [T001 completion record](../tasks/T001-bootstrap.md).
 - **Review date:** 2026-10-21
 - **Task:** [T001 · Initialize the .NET solution](../tasks/T001-bootstrap.md)
-- **Authority:** M0 architecture v0.1 formally Closed/Accepted by product owner on 2026-10-21; T001 separately approved for strictly scoped implementation on 2026-10-21, **not yet accepted as completed work**.
+- **Authority:** M0 architecture v0.1 formally Closed/Accepted by product owner on 2026-10-21; T001 separately approved for strictly scoped implementation on 2026-10-21, **not yet accepted as completed work at the time of this readiness review**.
 - **Scope of this review:** proposed implementation scope, allowed files, deliverables, dependency restrictions, CI and acceptance criteria only. **No code, package installation, workflow or implementation PR is created by this review.**
 
 ## 1. Reviewer verdict and rationale
 
 **Product-owner task approval received (2026-10-21)** for the scoped T001 skeleton and accompanying implementation constraints below. The original T001 is appropriately restricted to .NET 10 project scaffolding and CI, compatible with accepted ADR-0001..0006 and C01..C07. It must not turn into a premature implementation of the Agent Core or SQLite.
 
-A green M0 design report is not a green runtime or CI. T001 acceptance remains **Not Verified** until a Coding Agent implements an *approved* T001, produces its own PR, and shows actual passing three-OS CI and reviewer-checked project boundaries.
+A green M0 design report is not a green runtime or CI. At the readiness-review date, T001 acceptance remained **Not Verified** until a Coding Agent implements an *approved* T001, produces its own PR, and shows actual passing three-OS CI and reviewer-checked project boundaries.
 
 ## 2. Proposed T001 implementation scope
 
@@ -88,4 +88,6 @@ Review the diff against the T001 allowlist, project dependency graph and full CI
 
 > Approve T001 to create only the .NET 10 solution skeleton, seven minimal project files, deterministic test infrastructure and three-OS GitHub Actions CI, using the merged M0 baseline on `main` as the base for `feat/t001-dotnet10-bootstrap`, with Cursor/agent-owned working branches submitting reviewable PRs to the stable T001 integration branch `feat/t001-dotnet10-bootstrap`. Permit an explicitly documented SDK/test-framework selection and minimal build README update. Forbid implementation of public Agent runtime APIs, SQLite and Coding tools. Require T001-A01..A08 acceptance evidence and independent review; PR #1 was separately approved and merged; do not merge any implementation PR without separate review and authorization.
 
-**Current state:** T001 is **APPROVED FOR IMPLEMENTATION** only. No code/test/CI is claimed to have been completed or accepted by the task approval. Agent-owned source branches and PRs target `feat/t001-dotnet10-bootstrap`; eventual delivery to `main` is a separate PR and explicit approval. PR #1 has been merged into `main`; T001 implementation itself remains unmerged and unverified.
+**Historical state (2026-10-21):** T001 was approved for implementation only. That approval did not constitute implementation acceptance or merge authorization.
+
+**Current state (2026-11-30): Accepted / Completed.** T001-A01 through T001-A08 passed independent acceptance; PR #3 was merged into the designated integration branch and PR #8 into `main` with explicit owner authorization. Issue #2 was closed after the successful post-merge three-platform CI. See the [completion record](../tasks/T001-bootstrap.md) for commit SHAs and evidence. The acceptance criteria and original scope above remain unchanged.
