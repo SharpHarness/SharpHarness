@@ -16,7 +16,7 @@ public sealed class M3CodingRuntimeTests
     private static readonly RuntimeOptions Options = new(32, 1024, 262144, 262144, 1048576,
         TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(5));
     private const string Patch = "--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-before\n+after\n";
-    private static AgentRuntime Runtime(string root, SqliteSessionStore store, ScriptedModel model,
+    private static AgentRuntime Runtime(string root, ISessionStore store, ScriptedModel model,
         IToolValidator? validator = null)
     {
         var coding = new CodingTools(new(root), Options, new(Options.CleanupGracePeriod, true));
@@ -249,5 +249,204 @@ public sealed class M3CodingRuntimeTests
             Assert.NotEqual(ShutdownStatus.ShutdownIncomplete, (await session.CloseAsync()).Status);
         }
         finally { KillFixture(childPid); KillFixture(parentPid); root.Delete(true); }
+    }
+
+    private sealed class IntentFaultStore(SqliteSessionStore real, bool uncertain) : IVerifiedDurableStore
+    {
+        private Guid _faultId;
+        public ValueTask<DurableStoreVerification> VerifyDurabilityAsync(CancellationToken token) =>
+            real.VerifyDurabilityAsync(token);
+        public ValueTask<SessionRead?> ReadAsync(Guid id, CancellationToken token) => real.ReadAsync(id, token);
+        public async ValueTask<CommitResult> CommitAsync(SessionCommit commit, CancellationToken token)
+        {
+            if (!commit.Events.Any(e => e.Payload is ToolInvocationPrepared))
+                return await real.CommitAsync(commit, token);
+            _faultId = commit.CommitId;
+            if (!uncertain)
+            {
+                // Real SQLite unique event-ID constraint forces rollback of the entire transaction.
+                var image = Assert.IsType<SessionRead>(await real.ReadAsync(commit.SessionId, token));
+                var events = commit.Events.SetItem(0, commit.Events[0] with { EventId = image.Journal[0].EventId });
+                return await real.CommitAsync(commit with { Events = events }, token);
+            }
+            var persisted = await real.CommitAsync(commit, token);
+            Assert.Equal(CommitStatus.Committed, persisted.Status);
+            // Fault-inject the transport acknowledgement, not the database.
+            return Unknown(commit.SessionId, commit.CommitId);
+        }
+
+        public ValueTask<CommitResult> ResolveCommitAsync(Guid id, Guid commitId, CancellationToken token) =>
+            uncertain && commitId == _faultId ? ValueTask.FromResult(Unknown(id, commitId)) :
+                real.ResolveCommitAsync(id, commitId, token);
+
+        private static CommitResult Unknown(Guid id, Guid commitId) =>
+            new(id, commitId, CommitStatus.Unknown, null, null,
+                new(ErrorCode.StorageUncertain, RecoveryGuidance.RequiresReconciliation));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Real_intent_commit_failure_or_unconfirmed_ack_never_dispatches_patch(bool uncertain)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var root = Directory.CreateTempSubdirectory("sharpharness-intent-");
+        try
+        {
+            var file = Path.Combine(root.FullName, "sample.txt");
+            File.WriteAllText(file, "before\n");
+            var model = new ScriptedModel();
+            model.Calls(Call(0, CodingToolIds.ApplyPatch, JsonSerializer.Serialize(new { patch = Patch })));
+            var db = new SqliteSessionStoreOptions(Path.Combine(root.FullName, "store.sqlite"), TimeSpan.FromSeconds(5), true);
+            await using var store = new SqliteSessionStore(db, TimeProvider.System);
+            var runtime = Runtime(root.FullName, new IntentFaultStore(store, uncertain), model);
+            try
+            {
+                var session = await runtime.CreateSessionAsync(Guid.NewGuid(), token);
+                var start = await session.SubmitAsync(Command(session.SessionId, Start()), token);
+                var approval = await UntilApproval(session, token);
+                Assert.Equal(ReceiptStatus.Accepted, (await session.SubmitAsync(Command(session.SessionId,
+                    new ResolveApproval(approval, ApprovalDecision.Allow)), token)).Status);
+                var error = await Assert.ThrowsAsync<AgentRuntimeException>(() => UntilTerminal(session, start.TurnId!.Value, token));
+                Assert.Equal(uncertain ? ErrorCode.StorageUncertain : ErrorCode.StorageNotCommitted, error.Error.Code);
+                var actual = Assert.IsType<SessionRead>(await store.ReadAsync(session.SessionId, token));
+                Assert.Equal(uncertain ? 1 : 0, actual.Journal.Count(e => e.Payload is ToolInvocationPrepared));
+                Assert.Equal(actual.Journal.Length, actual.LastSequence);
+                Assert.Equal("before\n", File.ReadAllText(file));
+                Assert.Single(model.Requests);
+                Assert.Equal(ShutdownStatus.ShutdownIncomplete, (await session.CloseAsync()).Status);
+            }
+            finally
+            {
+                try { await runtime.DisposeAsync(); }
+                catch (AgentRuntimeException ex) when (ex.Error.Code == ErrorCode.ShutdownIncomplete) { }
+            }
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task Approved_patch_rejects_link_redirected_outside_workspace()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var root = Directory.CreateTempSubdirectory("sharpharness-link-");
+        var outside = Directory.CreateTempSubdirectory("sharpharness-outside-");
+        try
+        {
+            var inside = Path.Combine(root.FullName, "sample.txt");
+            var external = Path.Combine(outside.FullName, "sample.txt");
+            File.WriteAllText(inside, "before\n");
+            File.WriteAllText(external, "before\n");
+            var model = new ScriptedModel();
+            model.Calls(Call(0, CodingToolIds.ApplyPatch, JsonSerializer.Serialize(new { patch = Patch })));
+            model.Final();
+            await using var store = new SqliteSessionStore(new(Path.Combine(root.FullName, "store.sqlite"),
+                TimeSpan.FromSeconds(5), true), TimeProvider.System);
+            await using var runtime = Runtime(root.FullName, store, model);
+            var session = await runtime.CreateSessionAsync(Guid.NewGuid(), token);
+            var start = await session.SubmitAsync(Command(session.SessionId, Start()), token);
+            var approval = await UntilApproval(session, token);
+            File.Delete(inside);
+            File.CreateSymbolicLink(inside, external);
+            var resolved = await session.SubmitAsync(Command(session.SessionId,
+                new ResolveApproval(approval, ApprovalDecision.Allow)), token);
+            Assert.Equal(ReceiptStatus.Accepted, resolved.Status);
+            var events = await UntilTerminal(session, start.TurnId!.Value, token);
+            Assert.DoesNotContain(events, e => e.Payload is ToolInvocationPrepared);
+            var result = Assert.Single(events.Select(e => e.Payload).OfType<ToolCompleted>()).Result;
+            Assert.Equal(approval.InvocationId, result.InvocationId);
+            Assert.Equal(ToolStatus.Rejected, result.Status);
+            Assert.Contains(result.Error!.Code, new[] { ErrorCode.ScopeUnresolved, ErrorCode.ApprovalMismatch });
+            Assert.Equal("before\n", File.ReadAllText(external));
+            await session.CloseAsync();
+        }
+        finally { root.Delete(true); outside.Delete(true); }
+    }
+
+    [Fact]
+    public async Task Killed_cli_after_real_effect_reopens_as_unknown_without_replay()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = deadline.Token;
+        var root = Directory.CreateTempSubdirectory("sharpharness-crash-");
+        var marker = Path.Combine(root.FullName, "effect.pid");
+        var childPid = 0;
+        Process? process = null;
+        try
+        {
+            var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
+            var cli = Path.Combine(RepositoryLayout.Root(), "src", "SharpHarness.Cli", "bin",
+                configuration, "net10.0", "SharpHarness.Cli.dll");
+            var info = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardInput = true,
+                RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var arg in new[] { cli, "--workspace", root.FullName, "--tool-timeout", "45" })
+                info.ArgumentList.Add(arg);
+            process = Process.Start(info)!;
+            Guid sessionId;
+            while (true)
+            {
+                var line = await process.StandardOutput.ReadLineAsync(token);
+                Assert.NotNull(line);
+                if (line.StartsWith("Session: ", StringComparison.Ordinal))
+                {
+                    sessionId = Guid.Parse(line["Session: ".Length..]);
+                    break;
+                }
+            }
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new { tool = CodingToolIds.RunCommand,
+                arguments = new { argv = new[] { "dotnet", FixturePath(), "hold", marker } } }));
+            await process.StandardInput.WriteLineAsync("yes");
+            await process.StandardInput.FlushAsync(token);
+            childPid = await WaitPid(marker, token);
+            // Kill a real host while the executor is running and before any terminal acknowledgement.
+            // This is a process-kill test, NOT a hardware power-loss or liveness proof.
+            process.Kill(true);
+            await process.WaitForExitAsync(token);
+
+            var options = new SqliteSessionStoreOptions(Path.Combine(root.FullName, ".sharpharness", "store.sqlite"),
+                TimeSpan.FromSeconds(5), false);
+            await using var store = new SqliteSessionStore(options, TimeProvider.System);
+            var before = Assert.IsType<SessionRead>(await store.ReadAsync(sessionId, token));
+            var intent = Assert.Single(before.Journal.Select(e => e.Payload).OfType<ToolInvocationPrepared>());
+            Assert.DoesNotContain(before.Journal, e => e.Payload is ToolCompleted);
+            var model = new ScriptedModel();
+            var runtime = Runtime(root.FullName, store, model);
+            try
+            {
+                var session = await runtime.OpenSessionAsync(sessionId, token);
+                var after = Assert.IsType<SessionRead>(await store.ReadAsync(sessionId, token));
+                var outcome = Assert.Single(after.Journal.Select(e => e.Payload).OfType<ToolCompleted>()).Result;
+                Assert.Equal(intent.Invocation.InvocationId, outcome.InvocationId);
+                Assert.Equal(ToolStatus.Unknown, outcome.Status);
+                Assert.Equal(SideEffectState.Unknown, outcome.SideEffectState);
+                Assert.Equal(RecoveryGuidance.RequiresReconciliation, outcome.Error?.Recovery);
+                var error = await Assert.ThrowsAsync<AgentRuntimeException>(() => session.SubmitAsync(Command(sessionId, Start()), token));
+                Assert.Equal(ErrorCode.SessionQuarantined, error.Error.Code);
+                Assert.Empty(model.Requests);
+                Assert.Equal(childPid.ToString(System.Globalization.CultureInfo.InvariantCulture), File.ReadAllText(marker));
+                Assert.Equal(ShutdownStatus.ShutdownIncomplete, (await session.CloseAsync()).Status);
+            }
+            finally
+            {
+                try { await runtime.DisposeAsync(); }
+                catch (AgentRuntimeException ex) when (ex.Error.Code == ErrorCode.ShutdownIncomplete) { }
+            }
+        }
+        finally
+        {
+            if (process is not null)
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(true);
+                    await process.WaitForExitAsync();
+                }
+                process.Dispose();
+            }
+            KillFixture(childPid);
+            root.Delete(true);
+        }
     }
 }
