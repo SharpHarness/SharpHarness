@@ -341,7 +341,8 @@ internal sealed partial class SessionActor : IAgentSession
 
     private static bool MatchesImage(SessionRead expected, SessionRead? actual) =>
         actual is null ? expected.Version == -1 && expected.LastSequence == 0 :
-            WireCodec.Fingerprint(expected) == WireCodec.Fingerprint(actual);
+            WireCodec.Fingerprint(expected with { Commands = expected.Commands.OrderBy(c => c.CommandId).ToImmutableArray() }) ==
+            WireCodec.Fingerprint(actual with { Commands = actual.Commands.OrderBy(c => c.CommandId).ToImmutableArray() });
 
     private void FinishCommit(CommitWork work, SessionRead before, SessionCommit commit, CommitResult? result)
     {
@@ -402,7 +403,7 @@ internal sealed partial class SessionActor : IAgentSession
             var completion = _recovery;
             _ = Task.Run(() => ReconcileAsync(unresolved, completion));
         }
-        _ = ResumeAfterRecoveryAsync(_recovery.Task, command, fingerprint, answer);
+        _ = ResumeAfterRecoveryAsync(_recovery!.Task, command, fingerprint, answer);
     }
 
     private async Task ResumeAfterRecoveryAsync(Task recovery, AgentCommand command, string fingerprint,
@@ -427,10 +428,10 @@ internal sealed partial class SessionActor : IAgentSession
         {
             // The original commit call has returned. Resolve the same identity;
             // do not use a fresh CommitId to infer noncommit or repeat effects.
-            var previous = await Ask(() => (_turn?.Run, _workers.ToArray())).ConfigureAwait(false);
+            var previous = await Ask(() => (Run: _turn?.Run, Workers: _workers.ToArray())).ConfigureAwait(false);
             if (previous.Run is not null)
                 await previous.Run.WaitAsync(_runtime.Options.CleanupGracePeriod, _runtime.Clock).ConfigureAwait(false);
-            await Task.WhenAll(previous.Item2.Select(ObserveCompletion))
+            await Task.WhenAll(previous.Workers.Select(ObserveCompletion))
                 .WaitAsync(_runtime.Options.CleanupGracePeriod, _runtime.Clock).ConfigureAwait(false);
 
             var result = await Task.Run(async () => await _runtime.Store.ResolveCommitAsync(
