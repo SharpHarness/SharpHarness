@@ -1,13 +1,13 @@
 # Instructions for Coding Agents
 
 **Repository:** SharpHarness/SharpHarness  
-**Phase:** M0 Architecture v0.1 owner-accepted and closed on 2026-10-21; **T001 v0.1 Accepted / Completed: M1 .NET 10 solution scaffold, minimal tests and three-OS CI merged into `main`** (2026-11-30; see [T001 completion record](docs/tasks/T001-bootstrap.md)). All M2/M3 feature implementations remain **NOT APPROVED**.  
+**Phase:** M0 Architecture v0.1 owner-accepted and closed on 2026-10-21; **T001 v0.1 Accepted / Completed: M1 .NET 10 solution scaffold, minimal tests and three-OS CI merged into `main`** (2026-11-30; see [T001 completion record](docs/tasks/T001-bootstrap.md)). **T002 v0.1 M2 Minimal Agent specification Accepted for Implementation** (independent review, 2026-11-30 America/Los_Angeles; [task](docs/tasks/T002-minimal-agent.md), [exact contract §6](docs/specifications/contracts-v0.1.md#m2-implementation-specification-t002-v01), [review record](docs/review/t002-spec-review.md)). After PR #10 is integrated into main and the independent reviewer verifies the integrated record, implementation is authorized only within T002 v0.1. M3 remains **NOT APPROVED**.  
 **Authority:** product owner approves architecture and releases; architecture/review agent authors specifications, independently reviews and accepts; coding agents implement and fix code.
 
 ## Mandatory operating rules
 
 1. **Read before editing:** read `docs/README.md`, applicable architecture/ADR/contract documents, and the assigned task brief. Quote the task ID and version in your PR.
-2. **Code only against an explicitly approved task.** T001 v0.1 was authorized solely for the .NET 10 skeleton/minimal test/CI and is now accepted and delivered; further implementation requires a separately approved task. Never infer permission for runtime APIs, Agent Loop, tools, model providers, SQLite implementation, or any M2/M3 feature from T001 or an accepted ADR.
+2. **Code only against an explicitly approved task.** T001 v0.1 was authorized solely for the .NET 10 skeleton/minimal test/CI and is now accepted and delivered; further implementation requires a separately approved task. T002 v0.1 is accepted for implementation within its reviewed M2 scope after specification integration and independent verification of the integrated record. Use a separate implementation PR to main; independent implementation acceptance (T002-A01..A09) and applicable merge authorization are mandatory; never auto-merge. Never infer permission beyond T002 for real model providers, production SQLite, Coding tools, CLI, or other M3 features from T001, T002 or an accepted ADR.
 3. **No invented APIs or behavior.** If a contract is missing or contradictory, ask for a design decision; do not silently fill in business semantics.
 4. **Respect dependency boundaries:** Core depends only on Abstractions and base .NET facilities; concrete providers, storage, UI, Coding tools depend inward. Resolve dependencies at composition root.
 5. **No unrelated refactoring, package additions, renaming or changes outside allowed task scope.** Propose an ADR change for architectural deviation.
@@ -15,7 +15,7 @@
 7. **Use .NET/C# for official runtime components.** Avoid Node.js, Python or Rust runtime dependencies. External process calls to user tooling (git, compilers, shells) are acceptable when controlled and documented.
 8. **Test, don't claim:** provide reproducible `dotnet build` / `dotnet test` evidence when relevant; explicitly list OS matrix and untested cases. Never claim unexecuted tests passed.
 9. **Safe repository behavior:** no destructive Git commands, secret commits, force push, branch deletion, or bypassing review without explicit product-owner approval.
-10. **Keep public contracts small and deliberate:** ADR-0001..0006 and M0 behavior decisions C01..C07 are accepted; their observable semantics are mandatory. Exact C# public API types/signatures, DTOs, package metadata and phase-specific implementation contracts remain unapproved until separately reviewed.
+10. **Keep public contracts small and deliberate:** ADR-0001..0006 and M0 behavior decisions C01..C07 are accepted; their observable semantics are mandatory. T002 v0.1 exact M2 C# API types/signatures, DTOs, DI lifetimes and serialization contract in §6 are accepted for implementation. Other phase-specific contracts, package metadata and stable public SDK publication remain unapproved until separately reviewed.
 
 ## Source copyright and license headers
 
@@ -40,4 +40,4 @@ Each implementation PR must include: task ID; specification/ADR references; chan
 - Model/Tool content is treated as untrusted; logs and telemetry redact credentials and sensitive data.
 - Deterministic fake-model tests cover success, tool loops, denial, cancellation and failure; CI later covers Windows/Linux/macOS.
 
-**Source of truth:** accepted ADRs > approved versioned specifications > approved task acceptance criteria > implementation details. **T001 is accepted and merged; this completion does not authorize subsequent implementation. Tests and independent PR review remain mandatory for future approved tasks.** Discrepancies require reviewer escalation, not silent interpretation.
+**Source of truth:** accepted ADRs > approved versioned specifications > approved task acceptance criteria > implementation details. **T001 is accepted and merged; T002 v0.1 specification is accepted for implementation within its stated gate and scope. Independent implementation tests and PR acceptance remain mandatory; M3 is not authorized.** Discrepancies require reviewer escalation, not silent interpretation.
