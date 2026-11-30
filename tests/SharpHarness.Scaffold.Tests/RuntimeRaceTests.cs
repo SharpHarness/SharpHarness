@@ -18,7 +18,7 @@ public sealed class RuntimeRaceTests
         Assert.Single(facts.Select(f => f.Payload).OfType<TurnCompleted>());
 
     [Fact]
-    public async Task A03_RT011_Sessions_run_independently_without_leaking_history()
+    public async Task Sessions_run_independently_without_leaking_history()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -43,7 +43,7 @@ public sealed class RuntimeRaceTests
     }
 
     [Fact]
-    public async Task A03_RT007_Steer_applies_only_at_next_immutable_model_checkpoint()
+    public async Task Steer_applies_only_at_next_immutable_model_checkpoint()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -75,7 +75,7 @@ public sealed class RuntimeRaceTests
     }
 
     [Fact]
-    public async Task A05_CT007_CT018_CT019_Interrupt_latch_prevents_late_successful_intent_ack_dispatch()
+    public async Task Interrupt_latch_prevents_late_successful_intent_ack_dispatch()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -117,7 +117,7 @@ public sealed class RuntimeRaceTests
     }
 
     [Fact]
-    public async Task A05_CT014_Unknown_start_receipt_reconciles_same_id_without_restarting_turn()
+    public async Task Unknown_start_receipt_reconciles_same_id_without_restarting_turn()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -146,7 +146,7 @@ public sealed class RuntimeRaceTests
     }
 
     [Fact]
-    public async Task A05_CT014_Definite_noncommit_can_re_evaluate_same_id_after_reconciliation()
+    public async Task Definite_noncommit_can_re_evaluate_same_id_after_reconciliation()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -169,7 +169,7 @@ public sealed class RuntimeRaceTests
     }
 
     [Fact]
-    public async Task A05_RT049_CT009_Retained_intent_without_terminal_is_unknown_and_not_dispatched()
+    public async Task Retained_intent_without_terminal_is_unknown_and_not_dispatched()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -208,7 +208,7 @@ public sealed class RuntimeRaceTests
     }
 
     [Fact]
-    public async Task A06_RT010_Injected_monotonic_deadline_terminates_waiting_model()
+    public async Task Injected_monotonic_deadline_terminates_waiting_model()
     {
         using var watchdog = Watchdog();
         var clock = new ManualClock();
@@ -234,7 +234,7 @@ public sealed class RuntimeRaceTests
     }
 
     [Fact]
-    public async Task A02_CT022_Approval_expiry_uses_injected_clock_and_fails_closed()
+    public async Task Approval_expiry_uses_injected_clock_and_fails_closed()
     {
         using var watchdog = Watchdog();
         var clock = new ManualClock();
@@ -259,7 +259,7 @@ public sealed class RuntimeRaceTests
     }
 
     [Fact]
-    public async Task A02_RT009_Output_truncation_preserves_valid_Unicode_and_byte_bound()
+    public async Task Output_truncation_preserves_valid_Unicode_and_byte_bound()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -281,7 +281,7 @@ public sealed class RuntimeRaceTests
     }
 
     [Fact]
-    public async Task A06_RT008_Missing_usage_and_structured_rate_limit_fail_without_retry()
+    public async Task Missing_usage_and_structured_rate_limit_fail_without_retry()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -301,7 +301,7 @@ public sealed class RuntimeRaceTests
     }
 
     [Fact]
-    public async Task A04_CT016_A08_CT029_Unsupported_schema_or_missing_history_is_not_silently_replayed()
+    public async Task Unsupported_schema_or_missing_history_is_not_silently_replayed()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
