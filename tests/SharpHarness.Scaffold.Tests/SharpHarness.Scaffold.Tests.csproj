@@ -18,5 +18,6 @@
     <ProjectReference Include="../../src/SharpHarness.Core/SharpHarness.Core.csproj" />
     <ProjectReference Include="../../src/SharpHarness.Infrastructure/SharpHarness.Infrastructure.csproj" />
     <ProjectReference Include="../../src/SharpHarness.Coding/SharpHarness.Coding.csproj" />
+    <ProjectReference Include="../../src/SharpHarness.Cli/SharpHarness.Cli.csproj" />
   </ItemGroup>
 </Project>

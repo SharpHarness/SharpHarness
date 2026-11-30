@@ -140,7 +140,7 @@ internal sealed class UnifiedPatch
             var newline = source.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
             if (newline == "\r\n" && source.Replace("\r\n", "", StringComparison.Ordinal).Contains('\n'))
                 throw Invalid();
-            var old = source.Length == 0 ? [] : source.Replace("\r\n", "\n", StringComparison.Ordinal)[..^1].Split('\n');
+            string[] old = source.Length == 0 ? [] : source.Replace("\r\n", "\n", StringComparison.Ordinal)[..^1].Split('\n');
             var output = new List<string>();
             var consumed = 0;
             foreach (var hunk in edit.Hunks)

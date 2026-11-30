@@ -70,7 +70,7 @@ internal sealed partial class SessionActor : IAgentSession
         return answer.Task;
     }
 
-    internal async Task InitializeAsync(bool create)
+    internal async Task InitializeAsync(bool create, bool inProcessReconciliation = false)
     {
         if (create)
         {
@@ -90,8 +90,14 @@ internal sealed partial class SessionActor : IAgentSession
         var potentialOrphan = history.Select(e => e.Payload).OfType<ToolInvocationPrepared>()
             .Any(p => p.Invocation.Scope.Any(s => s.Kind == ResourceScopeKinds.Workspace) &&
                 !history.Any(e => e.Payload is ToolCompleted c && c.Result.InvocationId == p.Invocation.InvocationId));
-        if (_runtime.Store is IVerifiedDurableStore &&
-            (potentialOrphan || latestShutdown is SessionClosing or SessionClosed { Result.Status: ShutdownStatus.ShutdownIncomplete }))
+        var lastCleanClose = history.LastOrDefault(e => e.Payload is SessionClosed { Result.Status: ShutdownStatus.Closed or ShutdownStatus.ClosedWithUnknownEffects })?.Sequence ?? 0;
+        var unconfirmedStop = history.Any(e => e.Sequence > lastCleanClose &&
+            e.Payload is ToolCompleted { Result.Status: ToolStatus.Unknown } completion &&
+            history.Any(p => p.Payload is ToolInvocationPrepared intent &&
+                intent.Invocation.InvocationId == completion.Result.InvocationId &&
+                intent.Invocation.Scope.Any(s => s.Kind == ResourceScopeKinds.Workspace)));
+        if (!inProcessReconciliation && _runtime.Store is IVerifiedDurableStore &&
+            (potentialOrphan || unconfirmedStop || latestShutdown is SessionClosing or SessionClosed { Result.Status: ShutdownStatus.ShutdownIncomplete }))
         {
             await Ask(() =>
             {
@@ -489,7 +495,7 @@ internal sealed partial class SessionActor : IAgentSession
 
             // Incomplete retained turns and intents become terminal/Unknown,
             // not fresh model requests or tool invocations.
-            await InitializeAsync(false).ConfigureAwait(false);
+            await InitializeAsync(false, inProcessReconciliation: true).ConfigureAwait(false);
             await Ask(() =>
             {
                 if (_closing || _fault is not null)
