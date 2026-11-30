@@ -20,9 +20,7 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
     private FileStream? _ownership;
     private SqliteConnection? _connection;
     private bool _disposed;
-    // Authoritative non-commit outcomes are retained while this lease is held;
-    // committed outcomes are retained in the database across process restart.
-    private readonly Dictionary<(Guid Session, Guid Commit), (string Fingerprint, CommitResult Result)> _rejected = [];
+
 
     public SqliteSessionStore(SqliteSessionStoreOptions options, TimeProvider clock)
     {
@@ -275,25 +273,42 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
         }
     }
 
+    private static void InsertOutcome(SqliteConnection connection, SqliteTransaction tx,
+        string fingerprint, CommitResult result)
+    {
+        Execute(connection, tx, "INSERT INTO commits VALUES($s,$c,$st,$v,$q,$f,$r);",
+            ("$s", Id(result.SessionId)), ("$c", Id(result.CommitId)), ("$st", result.Status.ToString()),
+            ("$v", result.Version), ("$q", result.LastSequence), ("$f", fingerprint), ("$r", Json(result)));
+    }
+
     private CommitResult Commit(SqliteConnection connection, SessionCommit commit)
     {
         var fingerprint = WireCodec.Fingerprint(commit);
-        var key = (commit.SessionId, commit.CommitId);
-        if (_rejected.TryGetValue(key, out var rejected))
-            return rejected.Fingerprint == fingerprint ? rejected.Result :
-                Failure(commit.SessionId, commit.CommitId, CommitStatus.Conflict, ErrorCode.StorageConflict);
-
         using var tx = connection.BeginTransaction();
-        var committing = false;
-        try
-        {
         var prior = Prior(connection, tx, commit.SessionId, commit.CommitId);
         if (prior is { } previous)
             return previous.Fingerprint == fingerprint ? previous.Result :
                 Failure(commit.SessionId, commit.CommitId, CommitStatus.Conflict, ErrorCode.StorageConflict);
+
         var position = Position(connection, tx, commit.SessionId);
         var (version, sequence) = position ?? (-1L, 0L);
         var session = Id(commit.SessionId);
+        var conflict = Failure(commit.SessionId, commit.CommitId, CommitStatus.Conflict, ErrorCode.StorageConflict);
+
+        CommitResult Record(CommitResult result)
+        {
+            // The original fingerprint and definitive outcome are immutable.
+            // If this insert or COMMIT fails, the outer layer reports Unknown,
+            // never a definitive result that was not durably recorded.
+            // The reviewed schema requires an existing session FK: a failed
+            // creation has no parent row, so cannot be recorded as definitive.
+            if (position is null && result.Status != CommitStatus.Committed)
+                return Failure(commit.SessionId, commit.CommitId, CommitStatus.Unknown, ErrorCode.StorageUncertain);
+            InsertOutcome(connection, tx, fingerprint, result);
+            tx.Commit();
+            return result;
+        }
+
         if (version != commit.ExpectedVersion || sequence != commit.ExpectedSequence ||
             commit.Events.IsDefault || commit.Events.Where((e, i) => e.SessionId != commit.SessionId ||
                 e.SchemaVersion != WireCodec.Schema || e.Sequence != sequence + i + 1).Any() ||
@@ -302,52 +317,55 @@ public sealed class SqliteSessionStore : ISqliteSessionStore
                 record.Receipt.SessionId != commit.SessionId || record.Receipt.ProtocolVersion != WireCodec.Protocol ||
                 Scalar(connection, tx, "SELECT 1 FROM commands WHERE session_id=$s AND command_id=$c;",
                     ("$s", session), ("$c", Id(record.CommandId))) is not null)))
-            return Failure(commit.SessionId, commit.CommitId, CommitStatus.Conflict, ErrorCode.StorageConflict);
+            return Record(conflict);
 
         var nextVersion = checked(version + 1);
         var nextSequence = checked(sequence + commit.Events.Length);
-        if (position is null)
-            Execute(connection, tx, "INSERT INTO sessions VALUES($s,$v,$q,$t);",
-                ("$s", session), ("$v", nextVersion), ("$q", nextSequence), ("$t", Utc(_clock.GetUtcNow())));
-        else if (Execute(connection, tx, "UPDATE sessions SET version=$v,last_sequence=$q WHERE session_id=$s AND version=$oldv AND last_sequence=$oldq;",
-            ("$s", session), ("$v", nextVersion), ("$q", nextSequence), ("$oldv", version), ("$oldq", sequence)) != 1)
-            return Failure(commit.SessionId, commit.CommitId, CommitStatus.Conflict, ErrorCode.StorageConflict);
-        foreach (var e in commit.Events)
-            Execute(connection, tx, """
-                INSERT INTO journal(session_id,sequence,event_id,schema_major,schema_minor,turn_id,correlation_id,timestamp_utc,payload_json)
-                VALUES($s,$q,$e,$major,$minor,$t,$c,$utc,$json);
-                """, ("$s", session), ("$q", e.Sequence), ("$e", Id(e.EventId)),
-                ("$major", e.SchemaVersion.Major), ("$minor", e.SchemaVersion.Minor),
-                ("$t", e.TurnId?.ToString("D")), ("$c", e.CorrelationId?.ToString("D")),
-                ("$utc", Utc(e.Timestamp)), ("$json", Json(e.Payload)));
-        if (commit.Command is { } command)
-            Execute(connection, tx, "INSERT INTO commands VALUES($s,$c,$f,$r);", ("$s", session),
-                ("$c", Id(command.CommandId)), ("$f", command.PayloadFingerprint), ("$r", Json(command.Receipt)));
-        var result = new CommitResult(commit.SessionId, commit.CommitId, CommitStatus.Committed, nextVersion, nextSequence, null);
-        Execute(connection, tx, "INSERT INTO commits VALUES($s,$c,$st,$v,$q,$f,$r);",
-            ("$s", session), ("$c", Id(commit.CommitId)), ("$st", result.Status.ToString()),
-            ("$v", nextVersion), ("$q", nextSequence), ("$f", fingerprint), ("$r", Json(result)));
-            committing = true;
-            tx.Commit();
-            return result;
-        }
-        catch (SqliteException) when (!committing)
+        // Keep the writer transaction while rolling back only the state changes.
+        // No gap in which another writer can reuse the original CommitId.
+        Execute(connection, tx, "SAVEPOINT commit_body;");
+        CommitResult result;
+        try
         {
-            // A failed statement before COMMIT is definitely NotCommitted
-            // only if rollback itself succeeds. Otherwise the outer layer
-            // returns Unknown and dependent dispatch remains prohibited.
-            tx.Rollback();
-            var failed = Failure(commit.SessionId, commit.CommitId, CommitStatus.NotCommitted, ErrorCode.StorageNotCommitted);
-            _rejected[key] = (fingerprint, failed);
-            return failed;
+            if (position is null)
+                Execute(connection, tx, "INSERT INTO sessions VALUES($s,$v,$q,$t);",
+                    ("$s", session), ("$v", nextVersion), ("$q", nextSequence), ("$t", Utc(_clock.GetUtcNow())));
+            else if (Execute(connection, tx, "UPDATE sessions SET version=$v,last_sequence=$q WHERE session_id=$s AND version=$oldv AND last_sequence=$oldq;",
+                ("$s", session), ("$v", nextVersion), ("$q", nextSequence), ("$oldv", version), ("$oldq", sequence)) != 1)
+            {
+                result = conflict;
+                goto FinishBody;
+            }
+            foreach (var e in commit.Events)
+                Execute(connection, tx, """
+                    INSERT INTO journal(session_id,sequence,event_id,schema_major,schema_minor,turn_id,correlation_id,timestamp_utc,payload_json)
+                    VALUES($s,$q,$e,$major,$minor,$t,$c,$utc,$json);
+                    """, ("$s", session), ("$q", e.Sequence), ("$e", Id(e.EventId)),
+                    ("$major", e.SchemaVersion.Major), ("$minor", e.SchemaVersion.Minor),
+                    ("$t", e.TurnId?.ToString("D")), ("$c", e.CorrelationId?.ToString("D")),
+                    ("$utc", Utc(e.Timestamp)), ("$json", Json(e.Payload)));
+            if (commit.Command is { } command)
+                Execute(connection, tx, "INSERT INTO commands VALUES($s,$c,$f,$r);", ("$s", session),
+                    ("$c", Id(command.CommandId)), ("$f", command.PayloadFingerprint), ("$r", Json(command.Receipt)));
+            result = new(commit.SessionId, commit.CommitId, CommitStatus.Committed, nextVersion, nextSequence, null);
         }
+        catch (SqliteException)
+        {
+            // If SQLite has rolled back the whole transaction or rollback
+            // itself fails, this throws and the result remains Unknown.
+            Execute(connection, tx, "ROLLBACK TO commit_body; RELEASE commit_body;");
+            return Record(Failure(commit.SessionId, commit.CommitId, CommitStatus.NotCommitted, ErrorCode.StorageNotCommitted));
+        }
+    FinishBody:
+        if (result.Status == CommitStatus.Conflict)
+            Execute(connection, tx, "ROLLBACK TO commit_body;");
+        Execute(connection, tx, "RELEASE commit_body;");
+        return Record(result);
     }
 
     public ValueTask<CommitResult> ResolveCommitAsync(Guid sessionId, Guid commitId, CancellationToken cancellationToken) =>
         ExecuteAsync(connection =>
         {
-            if (_rejected.TryGetValue((sessionId, commitId), out var rejected))
-                return rejected.Result;
             using var tx = connection.BeginTransaction();
             // Serialized through the same lease as Commit: an earlier operation
             // has returned before this observation. Absent evidence is conservative.

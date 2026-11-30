@@ -166,4 +166,71 @@ public sealed class SqliteSessionStoreTests
         }
         finally { root.Delete(true); }
     }
+
+    [Theory]
+    [InlineData("version")]
+    [InlineData("sequence")]
+    [InlineData("invariant")]
+    [InlineData("command")]
+    [InlineData("statement")]
+    public async Task Definitive_outcomes_survive_reopen_and_reserve_original_commit_id(string failure)
+    {
+        var root = Directory.CreateTempSubdirectory("sharpharness-rejected-commit-");
+        try
+        {
+            var options = new SqliteSessionStoreOptions(Path.Combine(root.FullName, "store.sqlite"), TimeSpan.FromSeconds(5), true);
+            var id = Guid.NewGuid();
+            var now = DateTimeOffset.UtcNow;
+            var first = new AgentEventEnvelope(new(1, 0), id, null, 1, Guid.NewGuid(), null, now, new SessionCreated());
+            var create = new SessionCommit(id, Guid.NewGuid(), null, 0, -1, 0, [first], null);
+            var next = new AgentEventEnvelope(new(1, 0), id, null, 2, Guid.NewGuid(), null, now, new SessionClosing());
+            var commandId = Guid.NewGuid();
+            var record = new CommandRecord(commandId, WireCodec.Fingerprint(new StartTurn([new TextPart("test")],
+                new(1, 1, 10, TimeSpan.FromSeconds(1)))), new(new(1, 0), id, commandId, ReceiptStatus.Rejected,
+                null, new(ErrorCode.Busy, RecoveryGuidance.SubmitNewCommand)));
+            var valid = new SessionCommit(id, Guid.NewGuid(), null, 0, 0, 1, [next], record);
+            var rejected = failure switch
+            {
+                "version" => valid with { ExpectedVersion = 1 },
+                "sequence" => valid with { ExpectedSequence = 0 },
+                "invariant" => valid with { Events = [next with { Sequence = 3 }] },
+                "command" => valid with { Command = record with { CommandId = Guid.NewGuid() } },
+                // First append succeeds; second violates a real UNIQUE constraint.
+                "statement" => valid with { Events = [next, next with { Sequence = 3, EventId = first.EventId }] },
+                _ => throw new ArgumentException(nameof(failure))
+            };
+            var expectedStatus = failure == "statement" ? CommitStatus.NotCommitted : CommitStatus.Conflict;
+            CommitResult original;
+            string initial;
+            await using (var store = new SqliteSessionStore(options, TimeProvider.System))
+            {
+                Assert.Equal(CommitStatus.Committed, (await store.CommitAsync(create, default)).Status);
+                initial = WireCodec.Fingerprint(Assert.IsType<SessionRead>(await store.ReadAsync(id, default)));
+                original = await store.CommitAsync(rejected, default);
+                Assert.Equal(expectedStatus, original.Status);
+                Assert.Equal(expectedStatus == CommitStatus.Conflict ? ErrorCode.StorageConflict : ErrorCode.StorageNotCommitted,
+                    original.Error?.Code);
+                Assert.Equal(original, await store.ResolveCommitAsync(id, rejected.CommitId, default));
+                Assert.Equal(original, await store.CommitAsync(rejected, default));
+                Assert.Equal(CommitStatus.Conflict, (await store.CommitAsync(valid, default)).Status);
+                Assert.Equal(initial, WireCodec.Fingerprint(Assert.IsType<SessionRead>(await store.ReadAsync(id, default))));
+            }
+            await using (var reopened = new SqliteSessionStore(options with { CreateIfMissing = false }, TimeProvider.System))
+            {
+                Assert.Equal(original, await reopened.ResolveCommitAsync(id, rejected.CommitId, default));
+                Assert.Equal(original, await reopened.CommitAsync(rejected, default));
+                Assert.Equal(CommitStatus.Conflict, (await reopened.CommitAsync(valid, default)).Status);
+                Assert.Equal(original, await reopened.ResolveCommitAsync(id, rejected.CommitId, default));
+                var unchanged = Assert.IsType<SessionRead>(await reopened.ReadAsync(id, default));
+                Assert.Equal(initial, WireCodec.Fingerprint(unchanged));
+                Assert.Equal(0, unchanged.Version);
+                Assert.Equal(1, unchanged.LastSequence);
+                Assert.Empty(unchanged.Commands);
+                // Corrected content is legal under a NEW CommitId only.
+                Assert.Equal(CommitStatus.Committed, (await reopened.CommitAsync(valid with { CommitId = Guid.NewGuid() }, default)).Status);
+                Assert.Equal(original, await reopened.ResolveCommitAsync(id, rejected.CommitId, default));
+            }
+        }
+        finally { root.Delete(true); }
+    }
 }
