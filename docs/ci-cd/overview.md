@@ -1,6 +1,6 @@
 # SharpHarness CI/CD 与发布总体架构 v0.1
 
-> **状态：Draft，待产品负责人审阅并批准合并**  
+> **状态：Accepted（2026-11-30，PR #6 已获授权并合并至 main）**  
 > **首次起草：2026-10-23；本轮修订：2026-10-28**  
 > **性质：工程交付与开源发布设计，不修改 M0 Runtime ADR 或 T001 已批准的实施范围**  
 > **关联：** [G001 · PR Quality Gates](https://github.com/SharpHarness/SharpHarness/issues/4) · [T001](https://github.com/SharpHarness/SharpHarness/issues/2) · [T001 PR #3](https://github.com/SharpHarness/SharpHarness/pull/3)
