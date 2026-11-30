@@ -18,7 +18,7 @@ public sealed class RuntimeBoundaryTests
         Assert.Single(facts.Select(e => e.Payload).OfType<TurnCompleted>());
 
     [Fact]
-    public async Task A04_CT017_Ephemeral_loss_is_signaled_without_durable_sequence()
+    public async Task Ephemeral_loss_is_signaled_without_durable_sequence()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -71,7 +71,7 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
-    public async Task A01_RT025_Contributors_are_ordered_deduplicated_and_not_instruction_roles()
+    public async Task Contributors_are_ordered_deduplicated_and_not_instruction_roles()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -92,7 +92,7 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
-    public async Task A06_CT023_Interrupt_running_tool_preserves_confirmed_cancelled_result()
+    public async Task Interrupt_running_tool_preserves_confirmed_cancelled_result()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -124,7 +124,7 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
-    public async Task A07_CT024_Close_while_intent_pending_blocks_late_dispatch_and_releases_safe_owner()
+    public async Task Close_while_intent_pending_blocks_late_dispatch_and_releases_safe_owner()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -162,7 +162,7 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
-    public async Task A02_RT016_Untrusted_tool_text_cannot_authorize_a_following_call()
+    public async Task Untrusted_tool_text_cannot_authorize_a_following_call()
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -192,7 +192,7 @@ public sealed class RuntimeBoundaryTests
     [InlineData("duplicate-id")]
     [InlineData("gapped-index")]
     [InlineData("conflicting-fragments")]
-    public async Task A02_RT020_Malformed_normalized_model_stream_fails_before_executor(string mode)
+    public async Task Malformed_normalized_model_stream_fails_before_executor(string mode)
     {
         using var watchdog = Watchdog();
         var f = new RuntimeFixture();
@@ -224,7 +224,7 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
-    public async Task A05_CT020_Fake_store_expected_version_and_idempotent_commit_are_atomic()
+    public async Task Fake_store_expected_version_and_idempotent_commit_are_atomic()
     {
         using var watchdog = Watchdog();
         var store = new FakeSessionStore();
@@ -246,7 +246,7 @@ public sealed class RuntimeBoundaryTests
     }
 
     [Fact]
-    public void A08_C07_All_closed_polymorphic_discriminators_roundtrip()
+    public void All_closed_polymorphic_discriminators_roundtrip()
     {
         var id = Guid.NewGuid();
         var turn = Guid.NewGuid();
