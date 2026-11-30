@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Buffers;
+using System.Collections;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -68,7 +69,52 @@ internal static class WireCodec
         return options;
     }
 
-    internal static byte[] Encode<T>(T value) => JsonSerializer.SerializeToUtf8Bytes(value, Options);
+    internal static byte[] Encode<T>(T value)
+    {
+        ValidateGraph(value);
+        return JsonSerializer.SerializeToUtf8Bytes(value, Options);
+    }
+
+    // Validate source strings before STJ can substitute an invalid surrogate,
+    // and opaque JSON before it can be copied into a different document.
+    private static void ValidateGraph(object? value)
+    {
+        if (value is null)
+            return;
+        if (value is string text)
+        {
+            ValidateUnicode(text);
+            return;
+        }
+        if (value is JsonElement json)
+        {
+            _ = Canonical(json);
+            return;
+        }
+        if (value is IEnumerable items)
+        {
+            foreach (var item in items)
+            {
+                if (item is null)
+                    throw new JsonException("Null collection element.");
+                ValidateGraph(item);
+            }
+            return;
+        }
+        var info = Options.GetTypeInfo(value.GetType());
+        if (info.Kind != JsonTypeInfoKind.Object)
+            return;
+        foreach (var property in info.Properties)
+        {
+            if (property.Get is null)
+                continue;
+            var item = property.Get(value);
+            if (item is null && !property.IsGetNullable &&
+                Nullable.GetUnderlyingType(property.PropertyType) is null)
+                throw new JsonException("Null required property.");
+            ValidateGraph(item);
+        }
+    }
 
     internal static T Decode<T>(ReadOnlySpan<byte> bytes)
     {
@@ -81,10 +127,13 @@ internal static class WireCodec
     internal static T Snapshot<T>(T value) => Decode<T>(Encode(value));
 
     internal static string Fingerprint(AgentCommand command) =>
-        Hash(JsonSerializer.SerializeToElement(new { command.ProtocolVersion, command.Payload }, Options));
+        Fingerprint(new { command.ProtocolVersion, command.Payload });
 
-    internal static string Fingerprint<T>(T value) =>
-        Hash(JsonSerializer.SerializeToElement(value, Options));
+    internal static string Fingerprint<T>(T value)
+    {
+        using var document = JsonDocument.Parse(Encode(value));
+        return Hash(document.RootElement);
+    }
 
     internal static string Hash(JsonElement value) =>
         "sha256-v1:" + Convert.ToHexStringLower(SHA256.HashData(Canonical(value)));
@@ -146,11 +195,15 @@ internal static class WireCodec
         }
     }
 
-    private static void CheckShape(JsonElement element, Type type)
+    private static void CheckShape(JsonElement element, Type type, bool allowNull = false)
     {
         var nullable = Nullable.GetUnderlyingType(type);
         if (element.ValueKind == JsonValueKind.Null)
-            return; // Nullable reference/constructor constraints are enforced by STJ.
+        {
+            if (allowNull || nullable is not null || type == typeof(JsonElement))
+                return;
+            throw new JsonException("Null required field.");
+        }
         if (nullable is not null)
             type = nullable;
         if (type == typeof(JsonElement))
@@ -183,7 +236,7 @@ internal static class WireCodec
                     continue;
                 throw new JsonException("Missing typed field.");
             }
-            CheckShape(field, property.PropertyType);
+            CheckShape(field, property.PropertyType, property.IsSetNullable || property.IsGetNullable);
         }
         if (type == typeof(ProtocolVersion) &&
             (element.GetProperty("major").GetInt32() != Protocol.Major ||
