@@ -24,6 +24,9 @@ internal sealed partial class SessionActor : IAgentSession
     private SessionRead _image;
     private CommitWork? _inFlight;
     private AgentError? _fault;
+    private UnresolvedCommit? _unresolved;
+    private TaskCompletionSource? _recovery;
+    private bool _recovering;
     private Turn? _turn;
     private long _generation;
     private bool _closing;
@@ -169,10 +172,13 @@ internal sealed partial class SessionActor : IAgentSession
                 pending.Waiters.Add(answer);
             return;
         }
-        if (_fault is not null)
-            throw new AgentRuntimeException(_fault);
         if (_closing || _closed)
             throw AgentRuntime.Failure(ErrorCode.SessionClosing);
+        if (_fault is not null || _recovering)
+        {
+            RetryAfterReconciliation(command, fingerprint, answer);
+            return;
+        }
         if (_quarantined)
             throw AgentRuntime.Failure(ErrorCode.SessionQuarantined, RecoveryGuidance.RequiresOperator);
 
@@ -292,8 +298,9 @@ internal sealed partial class SessionActor : IAgentSession
         var facts = work.Events.Select(e => new AgentEventEnvelope(WireCodec.Schema, SessionId,
             work.TurnId, checked(++sequence), Guid.NewGuid(), work.Correlation ?? commitId,
             _runtime.Clock.GetUtcNow().ToUniversalTime(), e)).ToImmutableArray();
+        var before = _image;
         var commit = new SessionCommit(SessionId, commitId, work.TurnId, _generation,
-            _image.Version, _image.LastSequence, facts, work.Command);
+            before.Version, before.LastSequence, facts, work.Command);
         _ = Task.Run(async () =>
         {
             CommitResult? result;
@@ -307,13 +314,13 @@ internal sealed partial class SessionActor : IAgentSession
                     if (Confirmed(commit, result))
                     {
                         var image = await _runtime.ReadAsync(SessionId, CancellationToken.None).ConfigureAwait(false);
-                        if (!MatchesCommit(commit, image))
+                        if (!MatchesImage(ExpectedImage(before, commit), image))
                             result = null;
                     }
                 }
                 catch (Exception) { result = null; }
             }
-            Post(() => FinishCommit(work, commit, result));
+            Post(() => FinishCommit(work, before, commit, result));
         });
     }
 
@@ -323,19 +330,20 @@ internal sealed partial class SessionActor : IAgentSession
         result.Version == commit.ExpectedVersion + 1 &&
         result.LastSequence == commit.ExpectedSequence + commit.Events.Length;
 
-    private static bool MatchesCommit(SessionCommit commit, SessionRead? image)
-    {
-        if (image is null || image.Version != commit.ExpectedVersion + 1 ||
-            image.LastSequence != commit.ExpectedSequence + commit.Events.Length)
-            return false;
-        var actual = image.Journal.Where(e => e.Sequence > commit.ExpectedSequence).ToImmutableArray();
-        if (WireCodec.Fingerprint(actual) != WireCodec.Fingerprint(commit.Events))
-            return false;
-        return commit.Command is null || image.Commands.Any(c =>
-            c.CommandId == commit.Command.CommandId && WireCodec.Fingerprint(c) == WireCodec.Fingerprint(commit.Command));
-    }
+    private static SessionRead ExpectedImage(SessionRead before, SessionCommit commit) =>
+        before with
+        {
+            Version = commit.ExpectedVersion + 1,
+            LastSequence = commit.ExpectedSequence + commit.Events.Length,
+            Journal = before.Journal.AddRange(commit.Events),
+            Commands = commit.Command is null ? before.Commands : before.Commands.Add(commit.Command)
+        };
 
-    private void FinishCommit(CommitWork work, SessionCommit commit, CommitResult? result)
+    private static bool MatchesImage(SessionRead expected, SessionRead? actual) =>
+        actual is null ? expected.Version == -1 && expected.LastSequence == 0 :
+            WireCodec.Fingerprint(expected) == WireCodec.Fingerprint(actual);
+
+    private void FinishCommit(CommitWork work, SessionRead before, SessionCommit commit, CommitResult? result)
     {
         if (!ReferenceEquals(_inFlight, work))
             return;
@@ -350,26 +358,150 @@ internal sealed partial class SessionActor : IAgentSession
                     _ => ErrorCode.StorageUncertain
                 } : ErrorCode.StorageUncertain;
             var error = new AgentError(code, RecoveryGuidance.RequiresReconciliation);
+            _unresolved = code == ErrorCode.StorageConflict ? null : new(before, commit);
             work.Answer.TrySetException(new AgentRuntimeException(error));
             Fault(error);
             return;
         }
-        _image = _image with
-        {
-            Version = result!.Version!.Value,
-            LastSequence = result.LastSequence!.Value,
-            Journal = _image.Journal.AddRange(commit.Events),
-            Commands = commit.Command is null ? _image.Commands : _image.Commands.Add(commit.Command)
-        };
+        _image = ExpectedImage(before, commit);
         _slot.Publish(_image, commit.Events);
+        if (_fault is not null)
+        {
+            // Historical committed facts may be published, but an unrelated fault
+            // cannot revive the operation that was waiting for this acknowledgement.
+            work.Answer.TrySetException(new AgentRuntimeException(_fault));
+            return;
+        }
         work.After?.Invoke();
         work.Answer.TrySetResult();
         PumpCommit();
     }
 
+    private void RetryAfterReconciliation(AgentCommand command, string fingerprint,
+        TaskCompletionSource<CommandReceipt> answer)
+    {
+        var unresolved = _unresolved;
+        if (_quarantined || _closing || _closed || (unresolved is null && _recovery is null))
+            throw new AgentRuntimeException(_fault ??
+                new(ErrorCode.StorageUncertain, RecoveryGuidance.RequiresReconciliation));
+        if (unresolved?.Commit.Command is { } original)
+        {
+            if (original.CommandId != command.CommandId)
+                throw new AgentRuntimeException(_fault ??
+                    new(ErrorCode.StorageUncertain, RecoveryGuidance.RequiresReconciliation));
+            if (original.PayloadFingerprint != fingerprint)
+                throw AgentRuntime.Failure(ErrorCode.DuplicateCommandConflict);
+        }
+
+        if (_recovery is null)
+        {
+            if (unresolved is null)
+                throw AgentRuntime.Failure(ErrorCode.StorageUncertain, RecoveryGuidance.RequiresReconciliation);
+            _recovery = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _recovering = true;
+            var completion = _recovery;
+            _ = Task.Run(() => ReconcileAsync(unresolved, completion));
+        }
+        _ = ResumeAfterRecoveryAsync(_recovery.Task, command, fingerprint, answer);
+    }
+
+    private async Task ResumeAfterRecoveryAsync(Task recovery, AgentCommand command, string fingerprint,
+        TaskCompletionSource<CommandReceipt> answer)
+    {
+        try
+        {
+            await recovery.ConfigureAwait(false);
+            if (!Post(() =>
+            {
+                try { Admit(command, fingerprint, answer); }
+                catch (Exception ex) { answer.TrySetException(ex); }
+            }))
+                answer.TrySetException(AgentRuntime.Failure(ErrorCode.SessionClosing));
+        }
+        catch (Exception ex) { answer.TrySetException(ex); }
+    }
+
+    private async Task ReconcileAsync(UnresolvedCommit unresolved, TaskCompletionSource completion)
+    {
+        try
+        {
+            // The original commit call has returned. Resolve the same identity;
+            // do not use a fresh CommitId to infer noncommit or repeat effects.
+            var previous = await Ask(() => (_turn?.Run, _workers.ToArray())).ConfigureAwait(false);
+            if (previous.Run is not null)
+                await previous.Run.WaitAsync(_runtime.Options.CleanupGracePeriod, _runtime.Clock).ConfigureAwait(false);
+            await Task.WhenAll(previous.Item2.Select(ObserveCompletion))
+                .WaitAsync(_runtime.Options.CleanupGracePeriod, _runtime.Clock).ConfigureAwait(false);
+
+            var result = await Task.Run(async () => await _runtime.Store.ResolveCommitAsync(
+                SessionId, unresolved.Commit.CommitId, CancellationToken.None).ConfigureAwait(false)).ConfigureAwait(false);
+            var actual = await _runtime.ReadAsync(SessionId, CancellationToken.None).ConfigureAwait(false);
+            var committed = Confirmed(unresolved.Commit, result);
+            var notCommitted = result.SessionId == SessionId && result.CommitId == unresolved.Commit.CommitId &&
+                result.Status == CommitStatus.NotCommitted;
+            var expected = committed ? ExpectedImage(unresolved.Before, unresolved.Commit) : unresolved.Before;
+            if ((!committed && !notCommitted) || !MatchesImage(expected, actual))
+                throw AgentRuntime.Failure(result.Status == CommitStatus.Conflict ? ErrorCode.StorageConflict :
+                    ErrorCode.StorageUncertain, RecoveryGuidance.RequiresReconciliation);
+
+            await Ask(() =>
+            {
+                if (_closing || _quarantined || !ReferenceEquals(_unresolved, unresolved) ||
+                    _inFlight is not null || _commits.Count != 0 || _workers.Any(t => !t.IsCompleted))
+                    throw AgentRuntime.Failure(ErrorCode.ShutdownIncomplete, RecoveryGuidance.RequiresOperator);
+                if (committed)
+                {
+                    _image = expected;
+                    _slot.Publish(_image, unresolved.Commit.Events);
+                }
+                // Never execute the original acknowledgement callback: its Turn
+                // was stopped when the storage failure became observable.
+                if (_turn is { } old)
+                    old.Cancellation.Dispose();
+                _turn = null;
+                _unresolved = null;
+                _fault = null;
+                return true;
+            }).ConfigureAwait(false);
+
+            // Incomplete retained turns and intents become terminal/Unknown,
+            // not fresh model requests or tool invocations.
+            await InitializeAsync(false).ConfigureAwait(false);
+            await Ask(() =>
+            {
+                if (_closing || _fault is not null)
+                    throw AgentRuntime.Failure(ErrorCode.StorageUncertain, RecoveryGuidance.RequiresReconciliation);
+                lock (_slot.Gate)
+                    _slot.Fault = null;
+                _recovering = false;
+                _recovery = null;
+                completion.TrySetResult();
+                return true;
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            var error = ex is AgentRuntimeException known ? known.Error :
+                new AgentError(ErrorCode.StorageUncertain, RecoveryGuidance.RequiresReconciliation);
+            if (!Post(() =>
+            {
+                _recovering = false;
+                _recovery = null;
+                if (error.Code == ErrorCode.StorageConflict)
+                    _unresolved = null;
+                Fault(error);
+                completion.TrySetException(new AgentRuntimeException(error));
+            }))
+                completion.TrySetException(new AgentRuntimeException(error));
+        }
+    }
+
+    private sealed record UnresolvedCommit(SessionRead Before, SessionCommit Commit);
+
     private void Fault(AgentError error)
     {
         _fault ??= error;
+        _inFlight?.Answer.TrySetException(new AgentRuntimeException(error));
         if (_turn is { } turn)
             StopTurn(turn, CompletionReason.StorageError, error);
         foreach (var command in _pendingCommands.Values)
@@ -412,7 +544,7 @@ internal sealed partial class SessionActor : IAgentSession
             await Task.WhenAll(workers.Select(ObserveCompletion)).WaitAsync(Remaining(), _runtime.Clock).ConfigureAwait(false);
             var outcome = await Ask(() =>
             {
-                if (_fault is not null || _turn is not null || _inFlight is not null || _commits.Count != 0)
+                if (_fault is not null || _recovering || _turn is not null || _inFlight is not null || _commits.Count != 0)
                     throw AgentRuntime.Failure(ErrorCode.ShutdownIncomplete);
                 return new ShutdownResult(_image.Journal.Any(e => e.Payload is ToolCompleted c && c.Result.Status == ToolStatus.Unknown)
                     ? ShutdownStatus.ClosedWithUnknownEffects : ShutdownStatus.Closed, null);
