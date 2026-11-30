@@ -19,6 +19,7 @@ internal sealed class FakeSessionStore : ISessionStore
     internal Func<SessionCommit, Task>? BeforeCommit { get; set; }
     internal Func<SessionCommit, CommitResult?>? RefuseCommit { get; set; }
     internal Func<SessionCommit, CommitResult, CommitResult>? AfterCommit { get; set; }
+    internal Func<Guid, Guid, CommitResult?>? OverrideResolve { get; set; }
     internal ConcurrentQueue<SessionCommit> Requests { get; } = new();
 
     public ValueTask<SessionRead?> ReadAsync(Guid sessionId, CancellationToken cancellationToken)
@@ -81,6 +82,8 @@ internal sealed class FakeSessionStore : ISessionStore
     public ValueTask<CommitResult> ResolveCommitAsync(Guid sessionId, Guid commitId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (OverrideResolve?.Invoke(sessionId, commitId) is { } overridden)
+            return ValueTask.FromResult(overridden);
         lock (_gate)
         {
             if (_commits.TryGetValue((sessionId, commitId), out var stored))
