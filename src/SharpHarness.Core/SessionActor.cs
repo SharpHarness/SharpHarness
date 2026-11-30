@@ -192,6 +192,8 @@ internal sealed partial class SessionActor : IAgentSession
             case StartTurn start:
                 if (_turn is not null)
                     error = new(ErrorCode.Busy, RecoveryGuidance.SubmitNewCommand);
+                else if (!start.Content.IsDefault && start.Content.Any(p => p is ExtensionPart))
+                    error = new(ErrorCode.UnsupportedCapability, RecoveryGuidance.SubmitNewCommand);
                 else if (!ValidStart(start))
                     error = new(ErrorCode.InvalidArgument, RecoveryGuidance.SubmitNewCommand);
                 else
@@ -205,7 +207,9 @@ internal sealed partial class SessionActor : IAgentSession
                 break;
             case SteerTurn steer:
                 error = TurnError(steer.TurnId);
-                if (error is null && !ValidUserContent(steer.Content))
+                if (error is null && !steer.Content.IsDefault && steer.Content.Any(p => p is ExtensionPart))
+                    error = new(ErrorCode.UnsupportedCapability, RecoveryGuidance.SubmitNewCommand);
+                else if (error is null && !ValidUserContent(steer.Content))
                     error = new(ErrorCode.InvalidArgument, RecoveryGuidance.SubmitNewCommand);
                 if (error is null)
                     events = [new TurnSteered(steer.TurnId, steer.Content)];
