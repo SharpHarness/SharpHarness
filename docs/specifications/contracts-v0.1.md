@@ -1,6 +1,6 @@
 # Public Contract Specification v0.1
 
-**Status:** M0 catalog retained; **M2 exact implementation specification accepted; T002 v0.1 Accepted / Completed** (§6; [independent specification review](../review/t002-spec-review.md), [independent implementation acceptance](../review/t002-impl-review.md); implementation merged into `main` in PR #11 on 2026-11-30 America/Los_Angeles), not generated source or stable public SDK API. C01–C07 observable behavioral requirements remain approved in [M0-B01](m0-contract-decisions-v0.1.md); M3 and publication contracts remain Draft.
+**Status:** M0 catalog retained; **M2 exact implementation specification accepted; T002 v0.1 Accepted / Completed** (§6; [independent specification review](../review/t002-spec-review.md), [independent implementation acceptance](../review/t002-impl-review.md); implementation merged into `main` in PR #11 on 2026-11-30 America/Los_Angeles), not generated source or stable public SDK API. C01–C07 observable behavioral requirements remain approved in [M0-B01](m0-contract-decisions-v0.1.md); M3 and publication contracts remain Draft; the T003 v0.1 §7 text in this file is Ready for specification review, not Accepted.
 
 ## 1. Type catalog
 
@@ -381,3 +381,226 @@ CloseAsync atomically enters Closing, refuses new ordinary commands/dispatch (sa
 This accepted M2 specification selects Guid IDs, immutable records/arrays, strict version 1.0 for each independent wire domain, SHA-256 canonical typed payloads with lexical opaque numbers, structured runtime exceptions vs immutable receipts, explicit CloseAsync, full-history atomic store API, constructor DI, injected TimeProvider, sequential fake tools, no model retry/compaction, exact bounded budgets, strict synthetic scope and unconditional external-tool prohibition. These choices were accepted by the independent reviewer under T002-S01..S05, not merely by approval of M0 behavior or M2 scope. The [independent review record](../review/t002-spec-review.md) covers exact SHA `5d2d9c16e29188cd0aa11059481107a8c9b0b009`, 2026-11-30 (America/Los_Angeles), all five gates Pass, S02 compilation of the extracted declarations in a temporary net10.0 project (Nullable and TreatWarningsAsErrors; .NET SDK 10.0.404; 0 warnings / 0 errors), and the accepted RT-003 serial CallIndex ordering plus out-of-order normalization fixture interpretation (no parallel-tool execution claim). No required changes. Specification acceptance alone did not establish executable behavior; the separate [implementation acceptance record](../review/t002-impl-review.md) records the completed implementation serializer and runtime verification within T002 scope.
 
 Deferred: real model adapters/usage negotiation, production schema validation breadth, production workspace scope/permission defaults and TOCTOU, SQLite implementation/DDL/WAL-FULL/locking/retention/migration/backup/snapshot/native deployment, production recovery/unquarantine and OS process-tree handling, CLI/profile, SDK publication and binary compatibility, Native AOT/source-generation, real project tests. No production behavior waived. Do not change accepted ADRs/C01–C07 to fit this proposal.
+
+## M3 implementation specification (T003 v0.1)
+
+**Status: Ready for specification review (2026-11-30 America/Los_Angeles).** This section is the proposed exact M3 contract for [T003 v0.1](../tasks/T003-coding-agent-alpha.md), not generated source, not Accepted, and not a stable public SDK API. Implementation may begin only after independent specification acceptance and integration of the reviewed specification into main. The accepted [§6 / T002 contract](#m2-implementation-specification-t002-v01) and its C# declaration body remain authoritative and must stay byte-identical. ADR-0001–0006 and C01–C07 remain superior. Sections 1–5 retain the M0 behavioral catalog; statements there that signatures were Draft describe the historical catalog, not alternative M2 or M3 signatures. Do not implement remaining catalog types merely because they appear there.
+
+### 7.1 Scope, placement and construction
+
+All declarations in §7.2 belong to namespace `SharpHarness.Abstractions` in the existing net10.0 Abstractions project, nullable enabled, BCL types only. The §7 block is an additional compilation unit that must compile *together with* the accepted §6 declarations (T003-S02). It must not redeclare or modify any §6 type, member, enum value or constructor. No `Microsoft.Data.Sqlite`, provider SDK, host framework, service container, JSON Schema engine or OS adapter type appears in this declaration block. Infrastructure, Coding, Tools and Cli implement these contracts; Core may consume Abstractions types only, including `IVerifiedDurableStore` as a typed eligibility check on the already injected `ISessionStore`.
+
+The accepted Core construction signature in §6 is unchanged: `SharpHarness.Core.AgentRuntime` public constructor `AgentRuntime(IAgentModelClient model, IToolRegistry tools, IToolValidator validator, IPolicyEvaluator policy, ISessionStore store, IEnumerable<IContextContributor> contributors, TimeProvider clock, RuntimeOptions options)`. Cli and test hosts supply production implementations of those parameters. No additional public Core constructor is required. No service locator, no universal middleware, no default service configuration that silently enables External tools.
+
+`ISessionStore` remains the full-history Actor/store API from §6. `ReadAsync` must still return a coherent committed image (complete retained journal and command index) or null for a known missing Session. Snapshots are optional derived caches added beside that API; they must not become a competing source of truth and must not require changing `ISessionStore`. Production durability, snapshot, backup and schema operations are exposed on `IVerifiedDurableStore` and `ISqliteSessionStore` only. Fake Store used by accepted M2 tests must not implement these interfaces.
+
+Current store schema version is `SqliteStoreSchemaVersion(1)`. Current event `SchemaVersion` and `ProtocolVersion` remain `(1,0)` as in §6.9. This section adds no new `AgentEvent`, `CommandPayload`, `ContentPart`, `ModelEvent` or `NotificationPayload` discriminators and does not add `ErrorCode` or `RecoveryGuidance` values. Implementations must reuse existing codes: `IncompatibleSchema` and `RequiresCompatibleVersion` for store/event/snapshot schema or digest failure; `StorageUnavailable` / `StorageNotCommitted` / `StorageConflict` / `StorageUncertain` for SQLite I/O, lock and commit outcomes; `ScopeUnresolved`, `ApprovalMismatch`, `InvalidToolArguments` and `PolicyDenied` for workspace/authorization failures; `ExternalExecutionNotSupported` when External dispatch is requested without a verified durable store; `ToolTimeout`, `ToolFailure`, `Cancelled` and `ShutdownIncomplete` / `RequiresOperator` / `RequiresReconciliation` as in §6.9.
+
+### 7.2 Additive public C# declarations
+
+```csharp
+#nullable enable
+using System;
+using System.Collections.Immutable;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace SharpHarness.Abstractions;
+
+public static class ResourceScopeKinds
+{
+    public const string Synthetic = "synthetic";
+    public const string Workspace = "workspace";
+}
+
+public static class CodingCapabilities
+{
+    public const string WorkspaceRead = "workspace.read";
+    public const string WorkspaceWrite = "workspace.write";
+    public const string ShellExecute = "shell.execute";
+    public const string GitStatus = "git.status";
+    public const string WorkspaceOutside = "workspace.outside";
+    public const string Network = "network";
+    public const string Credentials = "credentials";
+    public const string GitDestructive = "git.destructive";
+}
+
+public sealed record CapabilityGrant(string Capability, PolicyVerdict DefaultVerdict);
+
+public sealed record WorkspaceOptions(string RootPath);
+
+public sealed record CodingAuthorizationOptions(
+    bool PermissionApprovalRequired,
+    ImmutableArray<CapabilityGrant> Grants);
+
+public sealed record DurableStoreVerification(
+    bool WalEnabled,
+    bool SynchronousFull,
+    bool ForeignKeysOn,
+    string DatabasePath,
+    string NativeProviderDescription);
+
+public interface IVerifiedDurableStore : ISessionStore
+{
+    ValueTask<DurableStoreVerification> VerifyDurabilityAsync(CancellationToken cancellationToken);
+}
+
+public readonly record struct SqliteStoreSchemaVersion(int Value);
+
+public sealed record SqliteSessionStoreOptions(
+    string DatabasePath,
+    TimeSpan BusyTimeout,
+    bool CreateIfMissing);
+
+public sealed record SessionSnapshot(
+    SchemaVersion EventSchemaVersion,
+    SqliteStoreSchemaVersion StoreSchemaVersion,
+    Guid SessionId,
+    long AppliedVersion,
+    long AppliedSequence,
+    string JournalPrefixDigest,
+    ImmutableArray<AgentEventEnvelope> JournalPrefix,
+    ImmutableArray<CommandRecord> Commands,
+    DateTimeOffset CreatedAt);
+
+public interface ISqliteSessionStore : IVerifiedDurableStore, IAsyncDisposable
+{
+    SqliteStoreSchemaVersion StoreSchemaVersion { get; }
+    ValueTask<SessionSnapshot> WriteSnapshotAsync(Guid sessionId, CancellationToken cancellationToken);
+    ValueTask<SessionSnapshot?> ReadLatestCompatibleSnapshotAsync(Guid sessionId, CancellationToken cancellationToken);
+    ValueTask BackupAsync(string destinationDatabasePath, CancellationToken cancellationToken);
+}
+
+public static class CodingToolIds
+{
+    public const string ReadFile = "read_file";
+    public const string ListFiles = "list_files";
+    public const string Search = "search";
+    public const string ApplyPatch = "apply_patch";
+    public const string RunCommand = "run_command";
+    public const string GitStatus = "git_status";
+}
+
+public sealed record ProcessTerminationLimits(TimeSpan GracePeriod, bool RequestProcessTreeTermination);
+```
+
+`SqliteSessionStore` is a public sealed Infrastructure type (declaration, not a second Abstractions dependency): `SharpHarness.Infrastructure.SqliteSessionStore : ISqliteSessionStore`, public constructor `SqliteSessionStore(SqliteSessionStoreOptions options, TimeProvider clock)`. Missing or invalid options (empty path, non-positive or infinite `BusyTimeout`) fail construction. The official `Microsoft.Data.Sqlite` package and its native assets are referenced only from Infrastructure; the exact package version is recorded in the implementation project and PR, not in this declaration block. Cli or the test host owns store lifetime and disposes it only after Runtime controlled operations stop, consistent with §6.3.
+
+### 7.3 Composition, lifetimes and module placement
+
+| Component | Assembly / lifetime / ownership |
+| --- | --- |
+| AgentRuntime / IAgentSession | Unchanged from §6.3. Core still has no storage-engine or Coding/Cli reference. |
+| ISessionStore | Host-supplied runtime lifetime. Production CLI default is `SqliteSessionStore`. Fake Store remains test-only and must not implement `IVerifiedDurableStore`. The store may outlive a Session and is never disposed by an individual Session. |
+| IVerifiedDurableStore / ISqliteSessionStore | Implemented only in Infrastructure. Runtime-lifetime, supports concurrent independent Sessions with SQLite serializing writers. `VerifyDurabilityAsync` must be successfully completed (WAL enabled and FULL synchronous verified) before any External dispatch using that store instance. |
+| IToolRegistry / IAgentTool | `SharpHarness.Tools` may provide a generic immutable registry builder. Coding tools are registered as `ToolExecutionClass.External` with an explicit trusted capability set. Registry snapshot is immutable at Runtime construction. |
+| IToolValidator / IPolicyEvaluator / WorkspaceOptions / CodingAuthorizationOptions | Coding (or test doubles) supplies trusted implementations at host composition. Validator performs schema, path and scope resolution; Core still independently rechecks argument equality, identity, canonical form, scope/class and capability constraints, and must invoke trusted re-resolution after approval and immediately before External dispatch. |
+| SharpHarness.Cli | Composition root and CLI. Manual explicit constructor injection is required; Microsoft.Extensions.DependencyInjection is not required and must not appear in Core. TUI is out of T003 required scope. |
+| SharpHarness.Models | Not implemented in T003; Fake Model remains the blocking default. |
+
+Host-constructed first-version CLI option defaults (not Abstractions record fields; implemented in Cli) are specified in §7.7. Numeric bounds remain explicit, positive and finite. `WorkspaceOptions.RootPath` is required, non-empty, and must name an existing directory at construction. `SqliteSessionStoreOptions.DatabasePath` is required, non-empty, and must be a local filesystem path; network-URI or multi-host WAL sharing is rejected. `CreateIfMissing` may be true for a new CLI database. Default `BusyTimeout` is 5 seconds, overridable to any positive finite value; infinite or zero timeouts are invalid.
+
+### 7.4 SQLite adapter, schema, locking, backup and snapshots
+
+On every open and on every writing connection, the adapter must execute and **verify** `PRAGMA journal_mode=WAL` (the returned mode is WAL) and `PRAGMA synchronous=FULL` (the setting is actually FULL). `PRAGMA foreign_keys=ON` is required for this schema and must be verified on connections that use it. WAL+NORMAL, unverified pragmas, or a silent fallback do not satisfy ADR-0005. `VerifyDurabilityAsync` reports the observed values, the database path, and a description of the loaded native provider sufficient to diagnose a missing native binary. SQLite WAL is not the Agent Journal. `Microsoft.Data.Sqlite` asynchronous methods are not non-blocking disk I/O; the store must run I/O off the Actor mailbox, with short bounded transactions, as required by C04 and §6.4.
+
+Store schema v1 tables (logical contract; SQL identifiers may be snake_case as written here):
+
+- `store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)` including `store_schema_version = 1`.
+- `sessions(session_id TEXT PRIMARY KEY, version INTEGER NOT NULL, last_sequence INTEGER NOT NULL, created_utc TEXT NOT NULL)`.
+- `journal(session_id TEXT NOT NULL, sequence INTEGER NOT NULL, event_id TEXT NOT NULL, schema_major INTEGER NOT NULL, schema_minor INTEGER NOT NULL, turn_id TEXT NULL, correlation_id TEXT NULL, timestamp_utc TEXT NOT NULL, payload_json TEXT NOT NULL, PRIMARY KEY(session_id, sequence), UNIQUE(session_id, event_id), FOREIGN KEY(session_id) REFERENCES sessions(session_id))`.
+- `commands(session_id TEXT NOT NULL, command_id TEXT NOT NULL, payload_fingerprint TEXT NOT NULL, receipt_json TEXT NOT NULL, PRIMARY KEY(session_id, command_id), FOREIGN KEY(session_id) REFERENCES sessions(session_id))`.
+- `commits(session_id TEXT NOT NULL, commit_id TEXT NOT NULL, status TEXT NOT NULL, version INTEGER NULL, last_sequence INTEGER NULL, canonical_fingerprint TEXT NOT NULL, result_json TEXT NOT NULL, PRIMARY KEY(session_id, commit_id), FOREIGN KEY(session_id) REFERENCES sessions(session_id))`.
+- `snapshots(session_id TEXT NOT NULL, applied_sequence INTEGER NOT NULL, applied_version INTEGER NOT NULL, event_schema_major INTEGER NOT NULL, event_schema_minor INTEGER NOT NULL, store_schema_version INTEGER NOT NULL, journal_prefix_digest TEXT NOT NULL, payload_json TEXT NOT NULL, created_utc TEXT NOT NULL, PRIMARY KEY(session_id, applied_sequence), FOREIGN KEY(session_id) REFERENCES sessions(session_id))`.
+
+Identifiers and JSON payloads use the §6.9 codec (Guid lower-case D format, UTC timestamps, closed `$kind` maps, fail-closed unknown security fields). `CommitAsync` remains one atomic SQLite transaction for the session row version/sequence advance, appended journal rows, command record if present, and commit-outcome row, with expected-version and expected-sequence checks as in §6.4. Same `CommitId` with identical canonical fingerprint is idempotent; a different fingerprint is `Conflict`. Duplicate `CommandId` cannot overwrite the original record. Snapshot writes are a **separate** transaction that records a cache of already committed state; they must not invent journal facts or advance the session version. Journal retention in T003 is **full history**; journal compaction or deletion is out of scope.
+
+`ReadAsync` must: verify store schema and durability pragmas; return null only for a known missing session; attempt the latest compatible snapshot; verify `JournalPrefixDigest` against the canonical SHA-256 (`sha256-v1:` prefix, same algorithm family as §6.9 applied to the canonical serialization of journal facts 1..AppliedSequence); if the snapshot is missing, incompatible, or the digest or prefix does not match, rebuild from the complete compatible journal; if the journal is incomplete or incompatible so that neither a verified snapshot nor a complete compatible journal can reconstruct the session, fail closed with `IncompatibleSchema` / `RequiresCompatibleVersion` (or `StorageUnavailable` for detected corruption) and do not invent facts. Successful reconstruction must equal a full-journal `SessionRead` and preserve monotonic sequence (RT-015). Incompatible snapshots are never silently applied (CT-030, RT-055 snapshot portion). Unsupported newer store schema, unknown event schema in retained facts, and unknown security-sensitive fields remain fail-closed as in C07 / §6.9. v1 defines no upgrade from a prior store schema; opening a newer or unknown `store_schema_version` fails closed.
+
+Default WAL databases are local. One process holds writer ownership of a given database file (SQLite locking plus a long-lived write connection or equivalent exclusive reserved lock). Multiple Sessions may be concurrent inside that process; SQLite still serializes write transactions. A second process that cannot acquire the writer lock fails with `StorageUnavailable` and must not pretend to share control. This is not a distributed lock and is not a cross-host mutex; do not recommend network-filesystem sharing. After the holding process exits, the OS releases the lock; WAL recovery may run; a new process may open the file.
+
+`BackupAsync` must use SQLite's consistent backup facility (online backup API or `VACUUM INTO` to the destination path) and must not be implemented as a naive copy of a live `.db` while connections are open. Restore is performed by opening the backup file as `DatabasePath` of a new store instance. Copying a live database file and calling it a backup is a test failure. Connection/transaction failures, busy timeout expiry, and disk errors must be observable as structured storage errors. Bounded busy handling must not spin unbounded or block the Actor mailbox.
+
+Native SQLite assets must load on ubuntu-latest, windows-latest and macos-latest in the existing CI, with a real write, read and process-restart against a temporary database file (RT-031). Native AOT is not required.
+
+### 7.5 Recovery, restart, process liveness and the dispatch gate
+
+Side-effect capable tools, and in T003 every managed Coding tool including reads, require a confirmed durable `ToolInvocationPrepared` (or the equivalent intent fact already defined in §6) on the SQLite store before Executor start. Failed or `Unknown` commit results fail closed and must not start an External executor (RT-013, RT-034, C04). Intent is not proof of dispatch. Uncertain commit is not auto-retried as a new side effect; `ResolveCommitAsync` follows §6.4.
+
+If a tool may have executed and no trustworthy terminal fact exists, restore the invocation as `Unknown` with `SideEffectState.Unknown` and `RequiresReconciliation`, using the stable `InvocationId`; do not automatically rerun it (RT-014, C05). A known undispatched cancellation may record `Cancelled` with `SideEffectState.None` only when absence of start can be proved; never infer that solely from the presence of intent. Missing terminal facts on incomplete Turns are reconciled as in §6.4 after resolving pending storage and verifying no live controlled operation. Do not automatically resume model or tool dispatch of an Unknown invocation after restart. Unresolved approvals are expired or invalidated on recovery.
+
+Same-Runtime in-memory quarantine remains as in §6.8: this Runtime never auto-clears quarantine. The M3 recovery/OS coordination protocol is: after the previous process has exited, a **new** Runtime may open the same Session if the store writer lock can be acquired, the journal/schema are compatible, and recovery classification above is applied. If durable facts indicate `ShutdownIncomplete` or possible live external work, Open may proceed for reconciliation but must surface `RequiresReconciliation` / `RequiresOperator`, must not auto-dispatch residual invocations, and must not claim a complete cross-process liveness proof. Orphaned children that outlive the parent are a documented limitation; operator reconciliation is required. Historical `Unknown` with verified stopped work does not itself force quarantine (`ClosedWithUnknownEffects`). Conflict from an unexpected other writer still faults the Session; never overwrite.
+
+The §6.7 Actor-owned revocable dispatch gate is mandatory for External tools: after Interrupt or Closing is processed, undispatched work cannot start, even if a later intent commit acknowledges; after dispatch, cancellation must request process-tree termination subject to §7.6; a late or duplicate storage acknowledgement after `CloseAsync` or a terminal Turn cannot start a tool or rewrite terminal state (RT-044, CT-019). Process-kill and abrupt-exit tests are required evidence; they are **not** hardware power-loss validation and must not be described as such. Absolute power-fail durability is not promised when the underlying device does not honor synchronicity.
+
+`ToolExecutionClass.External` may be dispatched only when all of the following hold: the injected store is `IVerifiedDurableStore`; `VerifyDurabilityAsync` has succeeded with `WalEnabled` and `SynchronousFull`; the managed authorization path has passed; a confirmed durable intent commit has been acknowledged; and the Actor revalidation and dispatch gate allow start. Otherwise External dispatch fails closed (`ExternalExecutionNotSupported` or the applicable authorization/storage error). The M2 rule that Fake Store and SyntheticOnly test composition cannot enable production mutation remains in force. Existing M2 tests must keep passing.
+
+### 7.6 Workspace scope, re-resolution, Coding tools and process trees
+
+`ResourceScopeKinds.Synthetic` remains valid for M2-style fixtures. Production Coding tools use `ResourceScopeKinds.Workspace`. The `Resource` value is a canonical absolute path: fully qualified, with trailing directory separators trimmed except for a root path that requires one, ordinal comparison, UTC/ordinal and no locale-dependent case folding beyond the host filesystem's actual comparison when checking containment. `WorkspaceOptions.RootPath` is resolved at construction to an existing directory's canonical real path (the bound root); subsequent comparisons use that bound root.
+
+Path resolution, fail closed:
+
+1. Reject empty, null, embedded NUL, and invalid path characters; reject Windows device paths (`\\.\`, `\\?\` except as a verified canonical prefix the implementation fully understands and still subjects to containment checks). Do not accept a path that cannot be resolved.
+2. Unrooted argument paths are resolved relative to the bound workspace root. Rooted paths are still required to fall under that root.
+3. After lexical full-path normalization, a candidate is inside the workspace only if it equals the bound root or is under `root + directory separator`. Otherwise reject with `ScopeUnresolved`.
+4. Symlinks: resolve existing intermediate and final components; if any resolved real path escapes the bound root, reject. For a not-yet-existing write target, resolve the longest existing prefix the same way and apply containment to the remaining lexical suffix; if escape cannot be ruled out, fail closed.
+5. The reserved directory `.sharpharness` under the workspace root (CLI default database location) is not a legal `workspace.write` target and is not a legal `run_command` working directory; tools must not modify the session store files.
+
+Post-approval dynamic re-resolution (T002 leftover, now required): after a valid Approval and again immediately before dispatch (Actor revalidation, no ungoverned gap that skips this check), the trusted `IToolValidator` re-resolves scope from the same canonical arguments and current filesystem reality. The resulting `ResourceScope` set must be an exact ordinal match (sorted as in §6) to both the `ToolInvocation.Scope` and the `ApprovalBinding.Scope`. Any change, expansion, or unresolved result fails closed (`ApprovalMismatch` or `ScopeUnresolved`) and must not create a replacement `InvocationId` to bypass Unknown or approval. This does not claim complete TOCTOU immunity after the last check or during Executor I/O; that residual window is a known limitation without an OS sandbox.
+
+Production validator schema breadth (additive; M2 synthetic fixtures may keep the tighter subset): a root object; properties that are scalars, arrays of scalars, or one level of nested objects of scalars; `required`; `additionalProperties: false`. `$ref`, `$defs`, `format`, `oneOf`/`anyOf`/`allOf`, and unknown keywords are rejected, not ignored. Canonical arguments remain cloned validated originals without coercion; fingerprints follow §6.9.
+
+First-version Coding tools (`ToolExecutionClass.External`; identities in `CodingToolIds`; version `"1.0"`) all traverse validation → Policy → Approval when Ask → SQLite intent → controlled Executor, including reads. Declared tool metadata is untrusted. Required first-version trusted capability bindings: `read_file` / `list_files` / `search` → `workspace.read`; `apply_patch` → `workspace.write`; `run_command` → `shell.execute`; `git_status` → `git.status` and `workspace.read`. Argument contracts:
+
+- `read_file`: `{ "path": string }` with optional integer `maxBytes` capped by `RuntimeOptions.MaxToolOutputBytes`. Default file interpretation UTF-8; binary or invalid text is a structured failure or an explicitly flagged non-text result, not a guessed recode that corrupts data.
+- `list_files`: optional `{ "path": string }`, listing only inside the workspace, no escape via links.
+- `search`: `{ "query": string }` with optional `"path"`. Search is confined to the workspace.
+- `apply_patch`: `{ "patch": string }` containing a unified diff whose target paths all resolve inside the workspace. Malformed diffs, path escape, or unapplyable hunks fail closed and must not write outside the workspace. This is a mutating tool.
+- `run_command`: `{ "argv": string[] }` with optional `"cwd"` that must resolve inside the workspace (default: workspace root). **No shell-string command line and no `UseShellExecute`.** Environment is controlled and minimal; do not log secrets; do not invent a second policy bypass via environment variables. Output is bounded and truncated per §6.7 rules.
+- `git_status`: optional `{ "path": string }` inside the workspace; invokes `git` as a controlled process, not a destructive Git command.
+
+`ProcessTerminationLimits` default: `RequestProcessTreeTermination = true` and `GracePeriod` equal to the host `RuntimeOptions.CleanupGracePeriod` unless a tighter tool timeout applies. Where the platform permits, the executor must request termination of the started process and its children (Windows Job Object or equivalent; POSIX process group / `kill` of the group). Tests must attempt to observe leftover children. Documented exceptions are required for cases the platform cannot guarantee (double-fork/daemonization, processes that escape the job or group, or APIs unavailable on a given OS). Those exceptions are evidence notes, not a claim that Policy confined them. Cancellation or timeout is not by itself proof of stop; Unknown applies when effects may have occurred.
+
+Untrusted tool, file, Git or command output cannot grant capabilities, change Policy, or skip gates (RT-016). No claim of prompt-injection immunity, exactly-once side effects, or OS isolation (RT-036). A shell running with user privileges may still reach the network or leave the workspace; first-version Policy must not advertise otherwise.
+
+### 7.7 CLI defaults, overrides and known limitations
+
+This T003 specification is the separate approval vehicle for first-version risk-based CLI defaults required by ADR-0006 and test-strategy §4.
+
+**Defaults (must ship as the CLI first-version defaults unless the user overrides as allowed below):**
+
+- Permission approval is **ON**. `CodingAuthorizationOptions.PermissionApprovalRequired` is `true`. Default grants:
+
+| Capability | DefaultVerdict |
+| --- | --- |
+| `workspace.read` | Ask |
+| `workspace.write` | Ask |
+| `shell.execute` | Ask |
+| `git.status` | Ask |
+| `workspace.outside` | Deny |
+| `network` | Deny |
+| `credentials` | Deny |
+| `git.destructive` | Deny |
+
+- Local SQLite persistence is **ON**. The CLI constructs `SqliteSessionStore` and injects it into `AgentRuntime`. The default database path is `<workspace>/.sharpharness/store.sqlite`, created if missing.
+
+CLI `RuntimeOptions` defaults (overridable to other positive finite values): `CommandQueueCapacity=32`, `MaxSubscriberBuffer=1024`, `MaxArgumentBytes=262144`, `MaxToolOutputBytes=262144`, `MaxModelResponseBytes=1048576`, `ModelTimeout=120s`, `ToolTimeout=60s`, `ApprovalTimeout=15 minutes` (this is the §6.7 approval expiry/wait interval, `clock.GetUtcNow + ApprovalTimeout`, also capped by the Turn deadline), `CleanupGracePeriod=10s`. These defaults are for the interactive CLI host; tests may inject tighter fixtures.
+
+**Required CLI capabilities (flag names are normative for the first version):** `--workspace <path>` (required); `--database <path>` (optional, default as above); `--grant <capability>=allow|ask|deny` (repeatable); `--approval-timeout`, `--tool-timeout`, `--cleanup-grace` and equivalent finite overrides; `--no-persist`. The CLI must print a startup disclosure that no OS sandbox is provided, Policy is not isolation, shell commands may escape the workspace or use the network, and Unknown effects are not auto-retried.
+
+**Override limits:** `--grant workspace.read=allow` is permitted (opt-in auto-allow of workspace reads). `--grant` may set `workspace.write`, `shell.execute` or `git.status` only to `ask` or `deny`, not `allow`. `--grant` for `workspace.outside`, `network`, `credentials` or `git.destructive` is rejected in the first-version CLI; those four remain `deny`. A global `--approval off` / auto-approve-all switch is **not** provided and must be rejected if offered by an implementation. `--no-persist` is documented but **must not** register or dispatch `ToolExecutionClass.External` tools; construction or start fails closed if External tools would otherwise be enabled. Test hosts may inject `IPolicyEvaluator` and approval resolvers; that is not a production default. No task-wide approval, no hidden Yes-to-all in the production CLI.
+
+Policy Deny/Ask/Allow is authorization only. Known security limitations that the CLI and the implementation report must include: no OS sandbox; no confinement of arbitrary same-process .NET code; no complete TOCTOU/symlink immunity; no prompt-injection immunity; no exactly-once tool execution; process-tree stop is best-effort with documented platform exceptions; process-kill tests are not power-loss tests; persistence OFF cannot be used to bypass the durable-intent barrier.
+
+Optional real-provider smoke tests are out of the blocking PR workflow: no secrets in the repository, no default `dotnet test SharpHarness.slnx` dependency on network or paid API, and no CI workflow change in T003 to enable them. Fake Model remains the deterministic primary. TUI is not required.
+
+### 7.8 Serialization and version domains
+
+Protocol, event schema and fingerprint rules remain exactly as in C07 and §6.9. Independent domains: `ProtocolVersion`, event `SchemaVersion`, `SqliteStoreSchemaVersion`, and future SDK/NuGet versions. No implicit minor negotiation. Snapshot `payload_json` and journal payloads use the same closed codec; `JournalPrefixDigest` uses the §6.9 SHA-256 canonical form over the ordered journal prefix. Unknown Major/Minor, discriminator, enum, durable event semantics, store schema, or security-sensitive field fail closed. This section does not add polymorphic types and does not amend the §6.9 discriminator map. System.Text.Json source generation and Native AOT remain out of scope.
+
+### 7.9 Explicit review decisions and deferred work
+
+This proposed M3 specification selects: additive Abstractions types rather than any edit to the accepted §6 C# body; reuse of existing `PolicyVerdict` for first-version grants rather than a parallel enum; `IVerifiedDurableStore` as the External-dispatch eligibility hook so Core never references Infrastructure; SQLite as the only first production-capable local store, with verified WAL/FULL, full journal retention, optional snapshots, local writer locking, and WAL-aware backup; conservative first-version CLI defaults (approval ON, persistence ON, Ask for workspace read/write/shell/git_status, Deny for outside/network/credentials/destructive Git); argv-only shell execution; exact post-approval scope re-resolution; best-effort process-tree termination with documented exceptions; no new event discriminators or ErrorCode values; Fake Model as the blocking primary. These choices are submitted for T003-S01..S05, not accepted by this draft.
+
+Deferred (not silently dropped): OS sandbox; MCP; dynamic untrusted plugins; Native AOT / source-generated serializers; parallel tool execution; required context compaction; distributed/RPC ownership; Rulesets; branch deletion; CI workflow redesign; CodeQL/AI review; package, NuGet, TUI and Web UI publishing; real provider adapters as blocking work; journal compaction; hardware power-loss testing; encryption at rest; task-wide approvals; Git tools beyond `git_status`; a fully exhaustive RT-057/CT-032 combinatorial matrix beyond the production-relevant cases required in T003-A07/A08 and the inventory boundary; complete TOCTOU elimination; cross-process liveness proof for orphaned processes. No accepted M0 or M2 behavior is waived. Do not change accepted ADRs, C01–C07, or the §6 C# declaration body to fit this proposal.
