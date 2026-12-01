@@ -1,2 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SharpHarness.Abstractions/SharpHarness.Abstractions.csproj" />
+    <ProjectReference Include="../SharpHarness.Core/SharpHarness.Core.csproj" />
+    <ProjectReference Include="../SharpHarness.Coding/SharpHarness.Coding.csproj" />
+    <ProjectReference Include="../SharpHarness.Infrastructure/SharpHarness.Infrastructure.csproj" />
+  </ItemGroup>
 </Project>

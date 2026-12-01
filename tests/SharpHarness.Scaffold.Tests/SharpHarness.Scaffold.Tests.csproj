@@ -16,5 +16,9 @@
   <ItemGroup>
     <ProjectReference Include="../../src/SharpHarness.Abstractions/SharpHarness.Abstractions.csproj" />
     <ProjectReference Include="../../src/SharpHarness.Core/SharpHarness.Core.csproj" />
+    <ProjectReference Include="../../src/SharpHarness.Infrastructure/SharpHarness.Infrastructure.csproj" />
+    <ProjectReference Include="../../src/SharpHarness.Coding/SharpHarness.Coding.csproj" />
+    <ProjectReference Include="../../src/SharpHarness.Cli/SharpHarness.Cli.csproj" />
+    <ProjectReference Include="../SharpHarness.ProcessFixture/SharpHarness.ProcessFixture.csproj" />
   </ItemGroup>
 </Project>

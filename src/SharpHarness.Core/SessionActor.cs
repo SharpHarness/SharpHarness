@@ -31,6 +31,7 @@ internal sealed partial class SessionActor : IAgentSession
     private long _generation;
     private bool _closing;
     private bool _quarantined;
+    private bool _recoveryRequiresOperator;
     private bool _closed;
 
     internal SessionActor(AgentRuntime runtime, ObservationSlot slot, SessionRead image)
@@ -69,19 +70,42 @@ internal sealed partial class SessionActor : IAgentSession
         return answer.Task;
     }
 
-    internal async Task InitializeAsync(bool create)
+    internal async Task InitializeAsync(bool create, bool inProcessReconciliation = false)
     {
         if (create)
         {
             await CommitAsync(null, null, [new SessionCreated()]).ConfigureAwait(false);
             return;
         }
-        // Reopening is a test-only recovery path; no existing execution is resumed.
+        // Reopening never resumes an existing model or tool operation.
         var history = _image.Journal;
         var unfinished = history.Select(e => e.Payload).OfType<TurnStarted>()
             .Where(t => !history.Any(e => e.Payload is TurnCompleted c && c.TurnId == t.TurnId)).ToArray();
         if (unfinished.Length > 1)
             throw AgentRuntime.Failure(ErrorCode.IncompatibleSchema);
+        // A store lease proves writer ownership, not liveness of orphaned processes.
+        // Preserve reconciliation-only access and reject new work if External intent
+        // may have escaped without a terminal fact or a prior shutdown was incomplete.
+        var latestShutdown = history.LastOrDefault(e => e.Payload is SessionClosed or SessionClosing)?.Payload;
+        var potentialOrphan = history.Select(e => e.Payload).OfType<ToolInvocationPrepared>()
+            .Any(p => p.Invocation.Scope.Any(s => s.Kind == ResourceScopeKinds.Workspace) &&
+                !history.Any(e => e.Payload is ToolCompleted c && c.Result.InvocationId == p.Invocation.InvocationId));
+        var lastCleanClose = history.LastOrDefault(e => e.Payload is SessionClosed { Result.Status: ShutdownStatus.Closed or ShutdownStatus.ClosedWithUnknownEffects })?.Sequence ?? 0;
+        var unconfirmedStop = history.Any(e => e.Sequence > lastCleanClose &&
+            e.Payload is ToolCompleted { Result.Status: ToolStatus.Unknown } completion &&
+            history.Any(p => p.Payload is ToolInvocationPrepared intent &&
+                intent.Invocation.InvocationId == completion.Result.InvocationId &&
+                intent.Invocation.Scope.Any(s => s.Kind == ResourceScopeKinds.Workspace)));
+        if (!inProcessReconciliation && _runtime.Store is IVerifiedDurableStore &&
+            (potentialOrphan || unconfirmedStop || latestShutdown is SessionClosing or SessionClosed { Result.Status: ShutdownStatus.ShutdownIncomplete }))
+        {
+            await Ask(() =>
+            {
+                _recoveryRequiresOperator = true;
+                _quarantined = true;
+                return true;
+            }).ConfigureAwait(false);
+        }
         var pendingApprovals = history.Select(e => e.Payload).OfType<ApprovalRequested>()
             .Where(a => !history.Any(e => e.Payload is ApprovalResolved r && r.ApprovalId == a.Binding.ApprovalId ||
                                          e.Payload is ApprovalInvalidated i && i.ApprovalId == a.Binding.ApprovalId)).ToArray();
@@ -471,7 +495,7 @@ internal sealed partial class SessionActor : IAgentSession
 
             // Incomplete retained turns and intents become terminal/Unknown,
             // not fresh model requests or tool invocations.
-            await InitializeAsync(false).ConfigureAwait(false);
+            await InitializeAsync(false, inProcessReconciliation: true).ConfigureAwait(false);
             await Ask(() =>
             {
                 if (_closing || _fault is not null)
@@ -551,6 +575,9 @@ internal sealed partial class SessionActor : IAgentSession
             {
                 if (_fault is not null || _recovering || _turn is not null || _inFlight is not null || _commits.Count != 0)
                     throw AgentRuntime.Failure(ErrorCode.ShutdownIncomplete);
+                if (_recoveryRequiresOperator)
+                    return new ShutdownResult(ShutdownStatus.ShutdownIncomplete,
+                        new(ErrorCode.ShutdownIncomplete, RecoveryGuidance.RequiresOperator));
                 return new ShutdownResult(_image.Journal.Any(e => e.Payload is ToolCompleted c && c.Result.Status == ToolStatus.Unknown)
                     ? ShutdownStatus.ClosedWithUnknownEffects : ShutdownStatus.Closed, null);
             }).ConfigureAwait(false);
@@ -562,6 +589,8 @@ internal sealed partial class SessionActor : IAgentSession
                 {
                     _slot.Owner = null;
                     _slot.Reserved = false;
+                    if (outcome.Status == ShutdownStatus.ShutdownIncomplete)
+                        _slot.Quarantined = true;
                 }
                 _mailbox.Writer.TryComplete();
                 return true;

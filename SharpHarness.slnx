@@ -10,5 +10,6 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/SharpHarness.Scaffold.Tests/SharpHarness.Scaffold.Tests.csproj" />
+    <Project Path="tests/SharpHarness.ProcessFixture/SharpHarness.ProcessFixture.csproj" />
   </Folder>
 </Solution>

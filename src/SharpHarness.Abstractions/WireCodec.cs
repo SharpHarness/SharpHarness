@@ -12,7 +12,7 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using SharpHarness.Abstractions;
 
-namespace SharpHarness.Core;
+namespace SharpHarness.Abstractions;
 
 internal static class WireCodec
 {

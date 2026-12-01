@@ -20,6 +20,8 @@ public sealed class ScaffoldBoundaryTests
         "src/SharpHarness.Cli/SharpHarness.Cli.csproj",
     ];
 
+    private const string ProcessFixtureProject = "tests/SharpHarness.ProcessFixture/SharpHarness.ProcessFixture.csproj";
+
     private const string TestProject =
         "tests/SharpHarness.Scaffold.Tests/SharpHarness.Scaffold.Tests.csproj";
 
@@ -53,7 +55,8 @@ public sealed class ScaffoldBoundaryTests
                 "SharpHarness.Infrastructure",
                 "SharpHarness.Coding",
             ],
-            ["SharpHarness.Scaffold.Tests"] =
+            ["SharpHarness.ProcessFixture"] = [],
+        ["SharpHarness.Scaffold.Tests"] =
             [
                 "SharpHarness.Abstractions",
                 "SharpHarness.Core",
@@ -62,11 +65,12 @@ public sealed class ScaffoldBoundaryTests
                 "SharpHarness.Infrastructure",
                 "SharpHarness.Coding",
                 "SharpHarness.Cli",
+                "SharpHarness.ProcessFixture",
             ],
         };
 
     [Fact]
-    public void Solution_lists_the_seven_scaffold_projects_and_the_test_project()
+    public void Solution_lists_the_seven_projects_and_test_hosts()
     {
         var root = RepositoryLayout.Root();
         var solutionPath = Path.Combine(root, "SharpHarness.slnx");
@@ -78,6 +82,7 @@ public sealed class ScaffoldBoundaryTests
             .ToArray();
         var expected = SourceProjects
             .Append(TestProject)
+            .Append(ProcessFixtureProject)
             .Select(Normalize)
             .OrderBy(path => path, StringComparer.Ordinal)
             .ToArray();
@@ -91,7 +96,7 @@ public sealed class ScaffoldBoundaryTests
     }
 
     [Fact]
-    public void Projects_are_net10_sdk_class_libraries()
+    public void Projects_are_net10_sdk_libraries_and_cli_host()
     {
         var root = RepositoryLayout.Root();
         var props = XDocument.Load(Path.Combine(root, "Directory.Build.props"));
@@ -100,15 +105,17 @@ public sealed class ScaffoldBoundaryTests
         Assert.Equal(["true"], PropertyValues(props, "TreatWarningsAsErrors"));
         Assert.Equal(["false"], PropertyValues(props, "IsPackable"));
 
-        foreach (var relative in SourceProjects.Append(TestProject))
+        foreach (var relative in SourceProjects.Append(TestProject).Append(ProcessFixtureProject))
         {
             var project = XDocument.Load(ProjectPath(root, relative));
             var sdk = project.Root?.Attribute("Sdk")?.Value;
             Assert.Equal("Microsoft.NET.Sdk", sdk);
             Assert.Empty(PropertyValues(project, "TargetFramework"));
-            Assert.DoesNotContain(
-                PropertyValues(project, "OutputType"),
-                value => value.Equals("Exe", StringComparison.OrdinalIgnoreCase));
+            if (relative == "src/SharpHarness.Cli/SharpHarness.Cli.csproj" || relative == ProcessFixtureProject)
+                Assert.Equal(["Exe"], PropertyValues(project, "OutputType"));
+            else
+                Assert.DoesNotContain(PropertyValues(project, "OutputType"),
+                    value => value.Equals("Exe", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain(
                 PropertyValues(project, "TargetFrameworks"),
                 value => value.Contains("windows", StringComparison.OrdinalIgnoreCase));
@@ -121,7 +128,7 @@ public sealed class ScaffoldBoundaryTests
         var root = RepositoryLayout.Root();
         var graph = new Dictionary<string, string[]>(StringComparer.Ordinal);
 
-        foreach (var relative in SourceProjects.Append(TestProject))
+        foreach (var relative in SourceProjects.Append(TestProject).Append(ProcessFixtureProject))
         {
             var project = XDocument.Load(ProjectPath(root, relative));
             var name = Path.GetFileNameWithoutExtension(relative);
@@ -139,11 +146,14 @@ public sealed class ScaffoldBoundaryTests
 
         AssertNoCycles(graph);
 
-        // T002 permits only the actual references needed by the minimal runtime and its tests.
+        // T003 adds the concrete SQLite store without introducing a Core dependency.
         Assert.Equal(["SharpHarness.Abstractions"], graph["SharpHarness.Core"]);
-        Assert.Equal(["SharpHarness.Abstractions", "SharpHarness.Core"], graph["SharpHarness.Scaffold.Tests"]);
+        Assert.Equal(["SharpHarness.Abstractions", "SharpHarness.Cli", "SharpHarness.Coding", "SharpHarness.Core", "SharpHarness.Infrastructure", "SharpHarness.ProcessFixture"], graph["SharpHarness.Scaffold.Tests"]);
+        Assert.Equal(["SharpHarness.Abstractions", "SharpHarness.Coding", "SharpHarness.Core", "SharpHarness.Infrastructure"], graph["SharpHarness.Cli"]);
+        Assert.Equal(["SharpHarness.Abstractions"], graph["SharpHarness.Infrastructure"]);
+        Assert.Equal(["SharpHarness.Abstractions"], graph["SharpHarness.Coding"]);
         foreach (var (name, references) in graph)
-            if (name is not ("SharpHarness.Core" or "SharpHarness.Scaffold.Tests"))
+            if (name is not ("SharpHarness.Core" or "SharpHarness.Infrastructure" or "SharpHarness.Coding" or "SharpHarness.Cli" or "SharpHarness.Scaffold.Tests"))
                 Assert.Empty(references);
     }
 
@@ -163,22 +173,29 @@ public sealed class ScaffoldBoundaryTests
         Assert.All(sourceFiles.Where(path => !SourceProjects.Contains(path)), path =>
             Assert.True(path.EndsWith(".cs", StringComparison.Ordinal) &&
                 (path.StartsWith("src/SharpHarness.Abstractions/", StringComparison.Ordinal) ||
-                 path.StartsWith("src/SharpHarness.Core/", StringComparison.Ordinal)),
+                 path.StartsWith("src/SharpHarness.Core/", StringComparison.Ordinal) ||
+                 path.StartsWith("src/SharpHarness.Infrastructure/", StringComparison.Ordinal) ||
+                 path.StartsWith("src/SharpHarness.Coding/", StringComparison.Ordinal) ||
+                 path.StartsWith("src/SharpHarness.Cli/", StringComparison.Ordinal)),
                 $"Out-of-scope source file: {path}"));
 
         foreach (var relative in SourceProjects)
         {
             var project = XDocument.Load(ProjectPath(root, relative));
-            Assert.Empty(PackageNames(project));
-            Assert.DoesNotContain(
-                "Microsoft.Data.Sqlite",
-                File.ReadAllText(ProjectPath(root, relative)),
-                StringComparison.OrdinalIgnoreCase);
+            if (relative == "src/SharpHarness.Infrastructure/SharpHarness.Infrastructure.csproj")
+                Assert.Equal(["Microsoft.Data.Sqlite"], PackageNames(project));
+            else
+            {
+                Assert.Empty(PackageNames(project));
+                Assert.DoesNotContain("Microsoft.Data.Sqlite", File.ReadAllText(ProjectPath(root, relative)),
+                    StringComparison.OrdinalIgnoreCase);
+            }
         }
 
         var testProject = XDocument.Load(ProjectPath(root, TestProject));
         Assert.Equal(TestPackages, PackageNames(testProject).OrderBy(name => name, StringComparer.Ordinal).ToArray());
-        Assert.Equal(2, testProject.Descendants("ProjectReference").Count());
+        Assert.Equal(6, testProject.Descendants("ProjectReference").Count());
+        Assert.Empty(PackageNames(XDocument.Load(ProjectPath(root, ProcessFixtureProject))));
     }
 
     [Fact]

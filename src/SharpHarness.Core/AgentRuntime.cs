@@ -63,7 +63,7 @@ public sealed class AgentRuntime : IAgentRuntime
             map.Add(definition.Name, new(registration with
             {
                 TrustedCapabilities = registration.TrustedCapabilities.ToImmutableArray()
-            }, definition, new ToolSchema(definition.ArgumentSchema)));
+            }, definition, new ToolSchema(definition.ArgumentSchema, registration.ExecutionClass == ToolExecutionClass.External)));
         }
         Tools = map.ToImmutable();
     }
@@ -156,6 +156,7 @@ public sealed class AgentRuntime : IAgentRuntime
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (AgentRuntimeException) { throw; }
         catch (Exception) { throw Failure(ErrorCode.StorageUnavailable, RecoveryGuidance.RequiresReconciliation); }
         if (image is null)
             return null;
